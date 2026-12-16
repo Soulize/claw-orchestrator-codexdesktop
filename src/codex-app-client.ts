@@ -151,6 +151,14 @@ export class CodexAppClient extends EventEmitter implements CodexRpc {
     });
   }
 
+  /** Send a notification without allocating a request id or awaiting a response. */
+  notify(method: string, params: unknown = {}): void {
+    if (this.closed || !this.proc.stdin?.writable) {
+      throw new Error(`codex app-server is not running (${method})`);
+    }
+    this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
+  }
+
   /**
    * Resolve with the params of the first notification `match` accepts. Register
    * it before sending the request that leads to the notification.

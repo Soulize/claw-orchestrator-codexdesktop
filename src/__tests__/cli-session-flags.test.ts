@@ -165,6 +165,30 @@ describe('the session flags', () => {
     expect(sessionBody(named.opts()).turnNote).toBe(true);
   });
 
+  it('exposes the Desktop project and thread fields without changing their types', () => {
+    expect(
+      sessionBody(
+        parse([
+          '--codex-desktop',
+          '--desktop-project-id',
+          'project-1',
+          '--desktop-thread-title',
+          'Desktop task',
+          '--desktop-open-in-app',
+          '--desktop-projectless',
+          '--desktop-directory-name',
+          'workspace',
+        ]),
+      ),
+    ).toMatchObject({
+      desktopProjectId: 'project-1',
+      desktopThreadTitle: 'Desktop task',
+      desktopOpenInApp: true,
+      desktopProjectless: true,
+      desktopDirectoryName: 'workspace',
+    });
+  });
+
   it('read a JSON value from @<file> or stdin (-), so a credential in it need not be an argument', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawo-flags-'));
     try {
@@ -203,6 +227,7 @@ describe('the session flags', () => {
     expect(engineFromFlags(parse(['--acp', 'kimi-code']))).toEqual({ engine: 'acp', acpAgent: 'kimi-code' });
     expect(engineFromFlags(parse(['-e', 'acp', '--acp-agent', 'dsh']))).toEqual({ engine: 'acp', acpAgent: 'dsh' });
     expect(engineFromFlags(parse(['--codex-app']))).toEqual({ engine: 'codex-app' });
+    expect(engineFromFlags(parse(['--codex-desktop']))).toEqual({ engine: 'codex-desktop' });
     expect(engineFromFlags(parse([]))).toEqual({});
     // The same engine twice is one pick; two engines are an error.
     expect(engineFromFlags(parse(['-e', 'codex', '--codex']))).toEqual({ engine: 'codex' });

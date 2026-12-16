@@ -230,6 +230,7 @@ const ENGINE_LABELS: Record<string, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   'codex-app': 'Codex (app-server)',
+  'codex-desktop': 'Codex Desktop',
   agy: 'Antigravity',
   grok: 'Grok Build',
   cursor: 'Cursor',

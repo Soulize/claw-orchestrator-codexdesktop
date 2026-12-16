@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `codex-desktop`: native Windows Microsoft Store Codex sessions through the public-reference
+  `codex-app-tools` pipe, without app-server task execution, bridge installation or account pairing. An existing
+  dedicated executor is reused; after native connection is verified, the first native tool call can initialize
+  a missing executor through a short-lived app-server that only creates/names an empty read-only internal thread
+  and closes. Status/connect/tool listing never spawn it; automatic bootstrap can be disabled. Manual controls
+  include `clawo desktop bootstrap-executor [--force]`, Dashboard **Initialize Relay executor** and the existing
+  `set-executor` selection. No user config, account or permission repairs. Saved projects still require an exact
+  working-directory match; projectless creation is explicit.
+- Fourteen `codex_desktop_*` tools in the `@codex-desktop` toolset (103 total = 89 upstream + 14 Desktop), five
+  Desktop session options, Desktop CLI controls, a Dashboard
+  Desktop tab, persisted thread associations and bidirectional native rollout monitoring, including user turns,
+  subagents, token/context usage and clawo-managed goals.
+
+### Changed
+
+- MCP normally reuses the authenticated shared control server so the CLI, MCP and Dashboard see the same sessions;
+  explicit standalone flags keep the previous isolated mode. Build cleanup uses portable Node `rmSync`.
+- Desktop capabilities distinguish genuine native text/thread/project/model/quota/PR-attachment operations from
+  plan/structured-output/compaction fallbacks. Native images, interrupt, steering, approvals responses, rollback,
+  native goal mutation and per-session MCP reload are not exposed; configured metadata is not runtime status.
+
 ## [8.13.0] - 2026-12-15
 
 ### Added

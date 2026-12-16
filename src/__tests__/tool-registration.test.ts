@@ -322,6 +322,81 @@ describe('plugin tool registration', () => {
     }
   });
 
+  it('registers exactly fourteen Codex Desktop tools among 103 canonical tools', () => {
+    const desktopNames = [
+      'status',
+      'projects',
+      'threads',
+      'models',
+      'import',
+      'read',
+      'rename',
+      'open',
+      'submit',
+      'wait',
+      'respond',
+      'attachments',
+      'goal',
+      'inspect',
+    ].map((suffix) => `codex_desktop_${suffix}`);
+    expect(tools).toHaveLength(103);
+    expect(
+      tools
+        .filter((tool) => tool.name.startsWith('codex_desktop_'))
+        .map((tool) => tool.name)
+        .sort(),
+    ).toEqual(desktopNames.sort());
+    expect(byName.has('codex_desktop_set_executor')).toBe(false);
+  });
+
+  it('declares explicit Codex Desktop targets, actions, effort and durable submission options', () => {
+    const schema = (name: string) => byName.get(`codex_desktop_${name}`)!.parameters;
+    const properties = (name: string) => schema(name).properties as Record<string, Record<string, unknown>>;
+
+    expect(schema('status')).toEqual({ type: 'object', properties: {} });
+    expect(schema('import').required).toEqual(['threadId']);
+    expect(schema('read').required).toEqual(['target']);
+    expect(schema('rename').required).toEqual(['target', 'title']);
+    expect(schema('open').required).toEqual(['target']);
+    expect(schema('submit').required).toEqual(['name', 'message']);
+    expect(properties('submit').effort.enum).toEqual(EFFORT_LEVELS);
+    expect(properties('submit').requestId).toMatchObject({ type: 'string', minLength: 1 });
+    expect(properties('submit').plan.type).toBe('boolean');
+    for (const field of ['filePaths', 'imagePaths']) {
+      expect(properties('submit')[field]).toMatchObject({ type: 'array', items: { type: 'string' } });
+      expect(properties('submit')[field].description).toMatch(/prompt text/);
+      expect(properties('submit')[field].description).toMatch(/not native/);
+    }
+    expect(schema('wait').anyOf).toEqual([{ required: ['deliveryId'] }, { required: ['name'] }]);
+    expect(schema('respond').required).toEqual(['name', 'action']);
+    expect(properties('respond').action.enum).toEqual(['approve', 'reject', 'answer']);
+    expect(schema('attachments').required).toEqual(['name', 'action']);
+    expect(properties('attachments').action.enum).toEqual(['list', 'create', 'remove']);
+    expect(schema('goal').required).toEqual(['name', 'action']);
+    expect(properties('goal').action.enum).toEqual(['set', 'get', 'confirm', 'update', 'pause', 'resume', 'clear']);
+    expect(properties('inspect').target.type).toBe('string');
+    const resumeProperties = byName.get('codex_resume')!.parameters.properties as Record<
+      string,
+      Record<string, unknown>
+    >;
+    expect(resumeProperties.engine.enum).toEqual(['codex', 'codex-app', 'codex-desktop']);
+  });
+
+  it('describes the supported Codex Desktop subset without claiming native cancellation, steering or goal control', () => {
+    expect(byName.get('codex_interrupt')!.description).toMatch(/observation-only.*does not cancel/);
+    expect(byName.get('codex_steer')!.description).toMatch(/follow-up.*not native/);
+    expect(byName.get('codex_rollback')!.description).toMatch(/App-server only.*codex-desktop.*refused/);
+    expect(byName.get('codex_desktop_submit')!.description).toMatch(/prompt text only.*never native/);
+    expect(byName.get('codex_desktop_wait')!.description).toMatch(/does not cancel/);
+    expect(byName.get('codex_desktop_respond')!.description).toMatch(/cannot approve, reject or answer.*Desktop UI/);
+    expect(byName.get('codex_desktop_goal')!.description).toMatch(
+      /Claw-owned fallback goal.*native Desktop goal.*read-only/,
+    );
+    expect(byName.get('codex_goal_set')!.description).toMatch(
+      /Claw-managed fallback goal.*native Desktop goal stays read-only/,
+    );
+  });
+
   it('exposes the full reasoning-effort domain for fanout and workflow agents', () => {
     const expected = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'auto'];
     const propertiesOf = (toolName: string) =>
@@ -800,6 +875,20 @@ describe('MCP tool annotations', () => {
     const registered = collectRegistration().tools.map((t) => t.name);
     expect(Object.keys(TOOL_ANNOTATIONS).sort()).toEqual([...registered].sort());
   });
+
+  it('marks Desktop observers read-only while UI, submission and mixed-action tools remain mutating', () => {
+    for (const name of ['status', 'projects', 'threads', 'models', 'read', 'wait', 'inspect']) {
+      expect(TOOL_ANNOTATIONS[`codex_desktop_${name}`], name).toMatchObject({
+        readOnlyHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      });
+    }
+    expect(TOOL_ANNOTATIONS.codex_desktop_open).toMatchObject({ readOnlyHint: false, idempotentHint: true });
+    expect(TOOL_ANNOTATIONS.codex_desktop_submit).toMatchObject({ readOnlyHint: false, idempotentHint: false });
+    expect(TOOL_ANNOTATIONS.codex_desktop_attachments).toMatchObject({ readOnlyHint: false, idempotentHint: false });
+    expect(TOOL_ANNOTATIONS.codex_desktop_goal).toMatchObject({ readOnlyHint: false });
+  });
 });
 
 // `CLAWO_MCP_TOOLS` takes these besides tool names. A tool in no toolset would be
@@ -815,6 +904,13 @@ describe('MCP toolsets', () => {
     expect(selectMcpTools(undefined, registered)).toEqual({ names: new Set(registered), unknown: [] });
     expect(selectMcpTools('  ', registered).names.size).toBe(registered.length);
     expect(selectMcpTools('@all', registered)).toEqual({ names: new Set(registered), unknown: [] });
+  });
+
+  it('select the 14 Desktop tools without adding Codex app-server tools', () => {
+    const picked = selectMcpTools('@codex-desktop', registered);
+    const desktop = registered.filter((name) => name.startsWith('codex_desktop_'));
+    expect(desktop).toHaveLength(14);
+    expect(picked).toEqual({ names: new Set(desktop), unknown: [] });
   });
 
   it('select nothing from a value of separators only, so it fails closed', () => {
@@ -834,6 +930,7 @@ describe('MCP toolsets', () => {
       '@modes',
       '@messaging',
       '@codex-app',
+      '@codex-desktop',
       '@claude-cli',
       '@autoloop',
       '@ultraapp',
@@ -854,8 +951,14 @@ describe('MCP tool definitions', () => {
       ...(TOOL_ANNOTATIONS[t.name] ? { annotations: TOOL_ANNOTATIONS[t.name] } : {}),
     }));
     const size = (value: unknown) => JSON.stringify(value).length;
-    expect(size({ tools: served })).toBeLessThan(117_500);
-    expect(size(served.find((t) => t.name === 'session_start'))).toBeLessThan(24_500);
+    const desktop = served.filter((t) => t.name.startsWith('codex_desktop_'));
+    const existing = served.filter((t) => !t.name.startsWith('codex_desktop_'));
+    // Preserve upstream headroom: Desktop adds about 10k for its own tools,
+    // 2k to existing definitions (including 750 for session_start).
+    expect(size({ tools: served })).toBeLessThan(117_500 + 12_000);
+    expect(size({ tools: existing })).toBeLessThan(117_500 + 2_000);
+    expect(size({ tools: desktop })).toBeLessThan(10_250);
+    expect(size(served.find((t) => t.name === 'session_start'))).toBeLessThan(24_500 + 750);
   });
 });
 
@@ -864,9 +967,11 @@ describe('SDK entry', () => {
     const sdk: Record<string, unknown> = await import('../index.js');
     const { PersistentAcpSession } = await import('../persistent-acp-session.js');
     const { PersistentCodexAppServerSession } = await import('../persistent-codex-app-session.js');
+    const { PersistentCodexDesktopSession } = await import('../persistent-codex-desktop-session.js');
 
     expect(sdk.PersistentAcpSession).toBe(PersistentAcpSession);
     expect(sdk.PersistentCodexAppServerSession).toBe(PersistentCodexAppServerSession);
+    expect(sdk.PersistentCodexDesktopSession).toBe(PersistentCodexDesktopSession);
     expect(plugin.description).toContain('any ACP agent');
   });
 });

@@ -599,7 +599,7 @@ specs and post them.
 | `solve`   | `triage` (fan-out) → `approve` (human gate, only with `humanGate`) → `implement` (agent) → `review` (fan-out, only with `reviewers`) → `verify` → `repair-gate` (router) | `agents` (the triage scouts; default one agent on the default engine), `implementer` (`engine`, `model`), `reviewers`, `humanGate`, `maxRepairs` (default 3), `contract`                                                           |
 | `council` | `council`, then `__verify` when a contract is declared                                                                                                                   | `agents`, `maxRounds` (default 15), `contract`                                                                                                                                                                                     |
 | `fanout`  | `fanout`, then `__verify` when a contract is declared                                                                                                                    | `agents`, `contract`                                                                                                                                                                                                               |
-| `goal`    | `goal` → `verify` → `repair-gate` (router); `task` is the objective. See [below](#goal)                                                                                  | `engine` (`claude`, `codex`, `agy`, `grok`, `cursor`, `opencode`, `acp` or `a2a`; omitted, the configured default), `acpAgent`, `a2aAgent`, `model`, `tokenBudget`, `nativeGoal`, `launcher`, `maxRepairs` (default 1), `contract` |
+| `goal`    | `goal` → `verify` → `repair-gate` (router); `task` is the objective. See [below](#goal)                                                                                  | `engine` (`claude`, `codex`, `codex-desktop`, `agy`, `grok`, `cursor`, `opencode`, `acp` or `a2a`; omitted, the configured default), `acpAgent`, `a2aAgent`, `model`, `tokenBudget`, `nativeGoal`, `launcher`, `maxRepairs` (default 1), `contract` |
 
 `solve` is the shape above: the triage and review fan-outs add a synthesis pass
 when they have two or more agents, `implement` and `review` continue on failure so
@@ -846,6 +846,36 @@ stream-json mode:
   `sandboxMode: 'read-only'` fails at start, as does a read-only goal whose `fallbackEngines` (its own,
   or the defaults file's for its engine) name Claude Code; put the boundary in `launcher`, or run a
   read-only goal on another engine.
+
+### On Codex Desktop
+
+`engine: 'codex-desktop'` runs a **clawo-managed** goal through `TurnGoalSession` on a native Windows Codex
+thread. It uses a dedicated executor and exact saved-project/cwd match (or deliberate `desktopProjectless`
+opt-in). Existing executor configuration is reused; if absent, default automatic bootstrap happens on the first
+native `tools/call` only after verified native pipe connection. `connect`, `listTools` and status never spawn it.
+The one-time exception may launch a short-lived stdio app-server from the Store app's bundled
+`resources/codex.exe` where available (no separate CLI install) solely to create/name an empty internal executor
+with `approvalPolicy: 'never'` and `sandbox: 'read-only'`, then unsubscribe and close unconditionally. It runs no
+task/turn and repairs no config, requirements, accounts or permissions; every goal turn still executes natively.
+
+Manual setup is `clawo desktop bootstrap-executor [--force]` or Dashboard **Initialize Relay executor**;
+`set-executor` remains available, and `--force` never overrides explicit executor environment precedence.
+Disable automatic setup with `CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1` or
+`CLAWO_CODEX_DESKTOP_AUTO_BOOTSTRAP=0`; missing configuration then gives `RELAY_THREAD_UNCONFIGURED`. No unrelated
+user thread is substituted. The bootstrap executor's read-only sandbox does not enforce read-only goal turns.
+See [Desktop setup](./multi-engine.md#native-codex-desktop-engine-codex-desktop).
+
+The Desktop goal surface supports create/confirm/update/pause/resume/clear of clawo's loop. Completion is the
+turn-loop protocol's declaration followed by the runtime's verifier, not a native Desktop goal verdict.
+Pausing/clearing this loop prevents further clawo continuation turns; it does not interrupt an app-owned turn
+already in flight. Follow-up messages are not native steering (`midTurnSteering: false`). A timeout or lost
+connection must not cause a blind replay of an unconfirmed submission.
+
+A native goal read from the app's goals SQLite is returned separately as read-only `nativeGoal` state. Native
+goal mutations are not exposed, and `nativeGoal: true` must not be described as enabling a Desktop-native goal
+loop. Native interrupt, approvals responses and rollback remain unavailable. Native Plan/structured/compact
+are not exposed either; their clawo fallbacks do not create native goal capability. Native usage not available
+to the monitor is unknown, not evidence of zero budget consumption.
 
 ### On other engines
 

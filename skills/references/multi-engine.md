@@ -1,6 +1,9 @@
 # Multi-Engine
 
-Claw Orchestrator supports multiple coding CLI engines behind a unified `ISession` interface. Each engine manages its own subprocess, event stream, and cost tracking independently.
+Claw Orchestrator supports coding CLI engines and native/remote agents behind a unified `ISession` interface.
+Each engine manages its transport, events and usage independently; `codex-desktop` attaches to the running
+native Windows app instead of spawning a CLI or app-server for task execution; a short-lived app-server is
+allowed only for one-time empty read-only executor bootstrap.
 
 ## Architecture
 
@@ -12,6 +15,8 @@ SessionManager
 │   └── Wraps: codex exec --sandbox workspace-write --json (per-message spawning)
 ├── engine: 'codex-app' → PersistentCodexAppServerSession
 │   └── Wraps: codex app-server --listen stdio:// (long-running JSON-RPC; required for /goal)
+├── engine: 'codex-desktop' → PersistentCodexDesktopSession
+│   └── Attaches: running Windows Codex app, native codex-app-tools pipe (dedicated executor required)
 ├── engine: 'agy'       → PersistentAgySession
 │   └── Wraps: agy -p (Google Antigravity CLI, per-message spawning, stream-json output)
 ├── engine: 'grok'      → PersistentGrokSession
@@ -38,6 +43,7 @@ The `gemini` engine is legacy: still wired for existing callers, not documented 
 | `claude`    | one long-running `claude -p`        | the live process; `--resume <id>` when a session is restarted           | the CLI's own `total_cost_usd` (registry estimate in proxy mode)       |
 | `codex`     | one `codex exec` per send           | `codex exec resume <thread_id>`                                         | registry price × reported tokens                                       |
 | `codex-app` | one long-running `codex app-server` | the live thread; `thread/resume` when a session is restarted            | registry price × reported tokens                                       |
+| `codex-desktop` | running Windows app; native task pipe, short-lived app-server only for empty executor bootstrap | native app thread id and persisted managed association | native rollout-reported tokens/subagents, registry pricing; missing usage is unknown |
 | `agy`       | one `agy -p` per send               | `--conversation <id>`                                                   | registry price × reported tokens                                       |
 | `grok`      | one `grok -p` per send              | `--resume <sessionId>`                                                  | grok's own `total_cost_usd`                                            |
 | `cursor`    | one `cursor-agent -p` per send      | `--resume <chatId>`                                                     | registry price × reported tokens, for the model id each turn was given |
@@ -320,6 +326,93 @@ await manager.startSession({
   sandboxMode: 'workspace-write', // optional, this is the default
 });
 ```
+
+### Native Codex Desktop (`engine: 'codex-desktop'`)
+
+Connects to the **running Windows Microsoft Store Codex application** through the public-reference native
+`codex-app-tools` pipe. This is separate from `codex` (`exec`) and `codex-app` (a clawo-spawned app-server).
+Actual task/turn execution never uses an independent app-server. A narrowly scoped one-time executor
+bootstrap may start a short-lived one; it cannot execute a task or turn. No bridge installation or account
+pairing is required. Use the app's own login.
+
+#### Setup and project selection
+
+1. Open the native Codex app and sign in normally. The runtime uses a **dedicated executor thread** for native
+   tool calls and never borrows an unrelated user conversation.
+2. Existing explicit `CLAWO_CODEX_DESKTOP_EXECUTOR_THREAD` / `CODEX_RELAY_ID`,
+   `~/.claw-orchestrator/codex-desktop-relay.json`, or existing `~/.codex/native-relay.json` is reused. You can
+   select a dedicated thread manually with `clawo desktop set-executor <threadId>`.
+3. If none is configured, the first native `tools/call` automatically initializes an executor by default,
+   **only after native pipe connection is verified**. `connect`, `listTools` and status never spawn bootstrap.
+4. Start a `--codex-desktop` session in a saved native project.
+
+```powershell
+clawo desktop status   # read-only diagnostics; no executor initialization
+clawo session-start native --codex-desktop -d C:\work\repo --desktop-title "Clawo task" --desktop-open
+clawo session-send native "Fix the failing tests"
+# Optional explicit initialization or executor selection:
+clawo desktop bootstrap-executor
+clawo desktop set-executor <threadId>
+```
+
+The bootstrap helper resolves the Store application's bundled `resources/codex.exe` when available; that path
+requires no separate CLI install. Its own short-lived stdio app-server creates and names an empty internal
+executor with `approvalPolicy: 'never'` and `sandbox: 'read-only'`, unsubscribes, and closes unconditionally.
+It sends **no task or turn**, and does not repair `config.toml`, requirements, accounts or permissions. The
+read-only bootstrap thread does not imply enforced read-only support for Desktop task sessions.
+
+Manual initialization is also available through authenticated `POST /codex-desktop/bootstrap-executor` and
+Dashboard **Initialize Relay executor**. `clawo desktop bootstrap-executor --force` recreates the executor but
+does not override explicit executor environment precedence. No new MCP tool is added (103 canonical tools,
+14 Desktop tools remain).
+
+Disable automatic initialization with `CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1` or
+`CLAWO_CODEX_DESKTOP_AUTO_BOOTSTRAP=0`. If an executor is still missing in that mode, report
+`RELAY_THREAD_UNCONFIGURED`; a bootstrap failure is an actionable error, not a silent success. Pipe discovery,
+connection/reconnection and optional normal app activation remain automatic, with no manual relay script.
+
+A new thread must belong to a saved native project whose path exactly matches `cwd`. An explicit
+`desktopProjectId` must also match; a similarly named project, a parent directory or a different repository is
+not an acceptable substitute. Set `desktopProjectless: true` / `--desktop-projectless` only when projectless
+creation is intended. `resumeSessionId` attaches to the selected native thread; `forkSession` requests a native
+fork. Associations survive control-server restarts and are restored by the shared manager.
+
+| Session option | CLI flag | Meaning |
+| --- | --- | --- |
+| `desktopProjectId` | `--desktop-project-id <id>` | Select a saved project with an exact `cwd` match. |
+| `desktopThreadTitle` | `--desktop-title <title>` | New native thread title. |
+| `desktopOpenInApp` | `--desktop-open` | Open/navigate to the thread using the app. |
+| `desktopProjectless` | `--desktop-projectless` | Explicit opt-in to create without a saved project. |
+| `desktopDirectoryName` | `--desktop-dir-name <name>` | Native directory/worktree display name when applicable. |
+
+#### Desktop capability boundary
+
+| Capability | Native Desktop surface | Clawo behavior / limitation |
+| --- | --- | --- |
+| Text turns, history and threads | Create/read/send/fork/rename/open | Genuine native app threads; opening UI does not prove a turn completed. |
+| Models and reasoning effort | Native catalog/accepted effort choices | Report availability and provenance; use only supported values. |
+| Quota, saved projects, worktrees, PR attachments | Supported native tools/state | Preserve exact project/cwd identity; attachments are not image-input uploads. |
+| Explicit prompt files/images | Text references only | `filePaths` / `imagePaths` are labelled `prompt-file-reference`; **not** native images (`images: false`). |
+| Mid-turn steering | Not exposed | `midTurnSteering: false`; a follow-up message is a new native message, not `turn/steer`. |
+| Interrupt / approval or user-input responses | Not exposed | No claim that timeout, local stop, or `respond` cancels/approves a native turn; use the app for native interaction. |
+| Goals | Native goal snapshot is read-only | Clawo-managed create/confirm/update/pause/resume/clear use `TurnGoalSession`; no native goal mutations. |
+| Plan / structured output / compaction | No native mutation API exposed | Clawo prompt/validation/summary-and-new-conversation fallbacks; not native Plan, schema enforcement or compact. |
+| Isolated aside / enforced read-only | Unsupported | Refuse rather than imply isolation or read-only tool enforcement. |
+| Rollback / rewind | Not exposed | Do not map to the separate app-server's rollback methods. |
+| Per-session MCP injection / reload | Not exposed | `mcpServers` is refused; local MCP configuration is not connected runtime status. |
+| Skills / plugins / MCP metadata | Local configured metadata | Provenance-labelled configuration, not authoritative runtime loaded/enabled/authenticated state. |
+
+`codex_desktop_submit` returns a durable receipt; `codex_desktop_wait` observes it. Distinguish dispatched,
+accepted, running, completed, failed and unconfirmed delivery: reconnect or a wait timeout is not permission to
+blindly replay a possibly accepted prompt. The native app owns the task lifetime; clawo stopping observation
+does not mean its turn was interrupted.
+
+Bidirectional monitoring tails native rollouts, including user-originated turns started in the app, tool
+activity, subagents, model changes, token/context usage and completion. Usage not present in native evidence is
+unknown, not measured zero. Native goal state read from goals SQLite is separate from a clawo-managed goal.
+The Dashboard Desktop tab, CLI and MCP normally share one authenticated control-server manager; explicit MCP
+standalone mode is intentionally isolated. See [Desktop tools](./tools.md#codex-desktop-14),
+[monitoring](./observability.md#native-desktop-monitoring) and [goals](./workflow.md#on-codex-desktop).
 
 ### OpenAI Codex App-Server (`engine: 'codex-app'`)
 

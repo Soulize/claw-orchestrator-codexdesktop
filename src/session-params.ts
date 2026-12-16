@@ -74,7 +74,7 @@ export const SESSION_START_PROPERTIES: Record<string, Record<string, unknown>> =
     type: 'string',
     enum: ENGINE_TYPES,
     description:
-      'Engine (default: the configured default, `clawo config set defaults.engine <engine>`; claude out of the box): claude (Claude Code), codex (`codex exec` per send; no /goal), codex-app (`codex app-server`, with /goal), agy (Google Antigravity), grok (xAI Grok Build), cursor (Cursor Agent; the model ids Cursor lists, `auto` by default), opencode (model as `provider/model`), acp (any Agent Client Protocol agent; set acpAgent), a2a (a remote A2A agent; set a2aAgent), custom (any CLI; set customEngine). gemini is legacy: use agy. engine_capabilities lists what each engine supports.',
+      'Engine (default: the configured default, `clawo config set defaults.engine <engine>`; claude out of the box): claude (Claude Code), codex (`codex exec` per send; no /goal), codex-app (`codex app-server`, with /goal), codex-desktop (running Windows Codex Desktop through its native relay), agy (Google Antigravity), grok (xAI Grok Build), cursor (Cursor Agent; the model ids Cursor lists, `auto` by default), opencode (model as `provider/model`), acp (any Agent Client Protocol agent; set acpAgent), a2a (a remote A2A agent; set a2aAgent), custom (any CLI; set customEngine). gemini is legacy: use agy. engine_capabilities lists what each engine supports.',
   },
   model: { type: 'string', description: 'Model to use (opus, sonnet, haiku, gpt-5.5, agy-pro, etc.)' },
   claudeAccount: {
@@ -215,7 +215,7 @@ export const SESSION_START_PROPERTIES: Record<string, Record<string, unknown>> =
   mcpServers: {
     type: 'object',
     description:
-      'MCP servers for this session, by name, given to the engine for this session only, beside the user\'s own MCP configuration and never written into it. A stdio server: {"probe": {"command": "node", "args": ["server.js"], "env": {"K": "v"}}}; a remote one: {"docs": {"url": "https://host/mcp", "headers": {"Authorization": "Bearer …"}, "transport": "http" | "sse"}}. Their tools are approved for the session; read-only, Claude Code and Codex run only the tools a server marks read-only, Cursor and OpenCode 2 none. Claude Code, Codex, codex-app, Cursor, OpenCode and ACP agents take them (Codex and OpenCode have no SSE; an ACP agent takes what its mcpCapabilities list); agy, grok and custom engines refuse the session — engine "acp" with the agy-acp or grok preset takes them.',
+      'MCP servers for this session, by name, given to the engine for this session only, beside the user\'s own MCP configuration and never written into it. A stdio server: {"probe": {"command": "node", "args": ["server.js"], "env": {"K": "v"}}}; a remote one: {"docs": {"url": "https://host/mcp", "headers": {"Authorization": "Bearer …"}, "transport": "http" | "sse"}}. Their tools are approved for the session; read-only, Claude Code and Codex run only the tools a server marks read-only, Cursor and OpenCode 2 none. Claude Code, Codex, codex-app, Cursor, OpenCode and ACP agents take them (Codex and OpenCode have no SSE; an ACP agent takes what its mcpCapabilities list); codex-desktop, agy, grok and custom engines refuse the session — engine "acp" with the agy-acp or grok preset takes them.',
     additionalProperties: {
       type: 'object',
       properties: {
@@ -380,6 +380,26 @@ export const SESSION_START_PROPERTIES: Record<string, Record<string, unknown>> =
       disable: { type: 'array', items: { type: 'string' } },
     },
     description: 'codex and codex-app: features to turn on or off (`--enable` / `--disable`).',
+  },
+  desktopProjectId: {
+    type: 'string',
+    description: 'codex-desktop only: attach a new thread to this existing Desktop project.',
+  },
+  desktopThreadTitle: {
+    type: 'string',
+    description: 'codex-desktop only: the title of a new thread in the app.',
+  },
+  desktopOpenInApp: {
+    type: 'boolean',
+    description: 'codex-desktop only: open the thread in the app when creating or resuming it.',
+  },
+  desktopProjectless: {
+    type: 'boolean',
+    description: 'codex-desktop only: create a thread without attaching it to a project.',
+  },
+  desktopDirectoryName: {
+    type: 'string',
+    description: "codex-desktop only: the app's display name for the thread's working directory.",
   },
   ignoreRules: {
     type: 'boolean',

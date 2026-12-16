@@ -20,13 +20,15 @@
  * Environment variables read at startup:
  *   CLAWO_MCP_TOOLS         comma-separated allowlist of tool names and
  *                            toolsets (@core, @modes, @messaging, @codex-app,
- *                            @claude-cli, @autoloop, @ultraapp, @all; see
- *                            src/mcp-toolsets.ts). Unlisted tools are not
- *                            exposed. Useful when the host has a tight tool
- *                            budget (default: expose everything).
- *   CLAWO_NO_EMBEDDED_SERVER set automatically; suppresses the plugin's HTTP
- *                            control-plane (port 18796) which is dead weight
- *                            for MCP-only deployments.
+ *                            @codex-desktop, @claude-cli, @autoloop, @ultraapp,
+ *                            @all; see src/mcp-toolsets.ts). Unlisted tools are
+ *                            not exposed (default: expose everything).
+ *   CLAWO_API_URL           connect to this existing Claw server instead of the
+ *                            default http://127.0.0.1:18796.
+ *   CLAWO_AUTH_TOKEN        bearer token (also OPENCLAW_SERVER_TOKEN or the
+ *                            existing ~/.openclaw/server-token file).
+ *   CLAWO_MCP_STANDALONE=1  isolated in-process manager, without HTTP sharing.
+ *                            Vitest also disables discovery and HTTP binding.
  */
 import { createRequire } from 'node:module';
 
@@ -34,16 +36,14 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
+import { EmbeddedServer } from '../src/embedded-server.js';
 import { TOOL_ANNOTATIONS } from '../src/mcp-annotations.js';
-import { MCP_TOOLSET_NAMES, selectMcpTools } from '../src/mcp-toolsets.js';
+import { ClawMcpBridgeClient, normalizeClawToolResult } from '../src/mcp-bridge-client.js';
 import { progressUpdates } from '../src/mcp-progress.js';
+import { MCP_TOOLSET_NAMES, selectMcpTools } from '../src/mcp-toolsets.js';
 import type { ToolUpdate } from '../src/turn-stream.js';
 
-// The plugin lazily starts EmbeddedServer on first tool call unless this is
-// set. Set before importing so the env is seen on the very first invocation.
-process.env.CLAWO_NO_EMBEDDED_SERVER ??= '1';
-
-const { default: plugin } = await import('../src/index.js');
+const { default: plugin, SessionManager, toolsFor } = await import('../src/index.js');
 
 /**
  * What `plugin.register()` hands back. Since the plugin entry normalises every
@@ -74,8 +74,6 @@ const log = {
 };
 
 const captured: ToolDef[] = [];
-/** The plugin's service: its `stop` stops the sessions this server started. */
-let service: { stop: () => void | Promise<void> } | undefined;
 
 const shim = {
   pluginConfig: {},
@@ -85,13 +83,50 @@ const shim = {
   },
   on: () => {},
   registerHttpRoute: () => {},
-  registerService: (def: { stop: () => void | Promise<void> }) => {
-    service = def;
-  },
+  registerService: () => {},
 };
 
+// Capture schemas only. These closures must never execute: the bridge chooses
+// the one manager first, and toolsFor binds handlers to that manager explicitly.
 plugin.register(shim as unknown as Parameters<typeof plugin.register>[0]);
 
+const bridge = new ClawMcpBridgeClient({
+  createLocal: async ({ shared }) => {
+    const manager = new SessionManager({}, { ...log, debug: log.info });
+    const localTools = toolsFor(manager);
+    let embedded: EmbeddedServer | undefined;
+    try {
+      if (shared) {
+        embedded = new EmbeddedServer(manager, undefined, undefined, { logger: log });
+        embedded.setTools(localTools as never);
+        const port = await embedded.start();
+        if (!port) {
+          throw Object.assign(new Error('Another Claw manager owns the HTTP port'), { code: 'EADDRINUSE' });
+        }
+      }
+      return {
+        execute: async (name, args, options) => {
+          const tool = localTools.get(name);
+          if (!tool) throw new Error(`Unknown tool: ${name}`);
+          return normalizeClawToolResult(
+            await tool.execute(options?.toolCallId ?? `mcp-${Date.now()}`, args, options?.signal, options?.onUpdate),
+          );
+        },
+        stop: async () => {
+          await Promise.all([embedded?.stop(), manager.shutdown()]);
+        },
+      };
+    } catch (error) {
+      // Bind loss is not permission to run tools on a competing manager. Dispose
+      // before the bridge re-probes the winner, with no dispatched call to replay.
+      await Promise.allSettled([embedded?.stop(), manager.shutdown()]);
+      throw error;
+    }
+  },
+});
+
+// Filter this stdio surface only. A manager owned here still exposes its full
+// authenticated HTTP tool registry to other clients.
 const selection = selectMcpTools(
   process.env.CLAWO_MCP_TOOLS,
   captured.map((t) => t.name),
@@ -152,12 +187,11 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     // A call that carries a progressToken gets the tool's partial results (session_send: its
     // turn as it runs) as progress notifications. See src/mcp-progress.ts.
     const onUpdate = progressUpdates(req.params._meta?.progressToken, (n) => extra.sendNotification(n));
-    const result = await tool.execute(
-      `mcp-${Date.now()}`,
-      (req.params.arguments ?? {}) as Record<string, unknown>,
-      undefined,
+    const result = await bridge.execute(tool.name, (req.params.arguments ?? {}) as Record<string, unknown>, {
+      toolCallId: `mcp-${Date.now()}`,
+      signal: extra.signal,
       onUpdate,
-    );
+    });
     // The plugin entry already formatted the payload as MCP-shaped text blocks,
     // so hand them straight over. Stringifying `result` here instead would ship
     // the data twice — once escaped inside `content[0].text`, once again under
@@ -182,7 +216,7 @@ const shutdown = async (): Promise<void> => {
   if (shuttingDown) return;
   shuttingDown = true;
   try {
-    await service?.stop();
+    await bridge.stop();
   } catch (err) {
     log.error(`shutdown: ${err instanceof Error ? err.message : String(err)}`);
   } finally {

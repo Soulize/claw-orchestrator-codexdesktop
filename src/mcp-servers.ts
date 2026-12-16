@@ -154,6 +154,8 @@ export function normalizeMcpServers(value: unknown): McpServers | undefined {
 
 /** Engines with no per-run way to take an MCP server, and why. */
 const UNSUPPORTED: Partial<Record<EngineType, string>> = {
+  'codex-desktop':
+    "Codex Desktop uses the app's own MCP configuration; its relay has no per-session MCP server injection",
   agy:
     'agy reads MCP servers only from its own config file (~/.gemini/config/mcp_config.json) and installed plugins, ' +
     'and its --settings refuses any MCP key; engine "acp" with the agy-acp preset takes them per session',

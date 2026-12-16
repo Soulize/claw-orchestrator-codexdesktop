@@ -884,6 +884,240 @@
         cursor: pointer;
         font: inherit;
       }
+      [hidden] {
+        display: none !important;
+      }
+      /* Desktop sessions use the same sidebar/detail shell as the other modes. */
+      .desktop-actions {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        padding: 6px 12px 12px;
+      }
+      .desktop-actions button,
+      .desktop-toolbar button,
+      .desktop-panel button,
+      .desktop-compose button {
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 6px 10px;
+        background: var(--surface);
+        color: var(--text);
+        font: inherit;
+        cursor: pointer;
+      }
+      .desktop-actions .primary,
+      .desktop-compose .primary {
+        background: var(--accent);
+        color: white;
+        border-color: var(--accent);
+      }
+      .desktop-layout {
+        flex: 1;
+        min-height: 0;
+        display: grid;
+        grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+        gap: 1px;
+        background: var(--border);
+      }
+      .desktop-conversation {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        background: var(--surface);
+      }
+      .desktop-transcript {
+        flex: 1;
+        overflow: auto;
+        padding: 18px 24px;
+      }
+      .desktop-message {
+        padding: 12px 14px;
+        margin: 0 0 12px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow-wrap: anywhere;
+      }
+      .desktop-message.user {
+        background: var(--surface-2);
+      }
+      .desktop-message pre,
+      .desktop-panel pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font: 12px/1.5 monospace;
+      }
+      .desktop-message .role {
+        font-size: 11px;
+        text-transform: uppercase;
+        color: var(--muted);
+        margin-bottom: 6px;
+      }
+      .desktop-message .message-text {
+        white-space: pre-wrap;
+      }
+      .desktop-inspector {
+        overflow: auto;
+        background: var(--surface);
+        padding: 12px 16px;
+      }
+      .desktop-panel {
+        padding: 10px 0;
+        border-bottom: 1px solid var(--border);
+      }
+      .desktop-panel h3 {
+        font-size: 12px;
+        margin: 0 0 8px;
+      }
+      .desktop-panel details {
+        margin: 8px 0;
+      }
+      .desktop-panel textarea,
+      .desktop-panel input,
+      .desktop-panel select,
+      .desktop-compose select,
+      .desktop-compose input,
+      .desktop-compose textarea,
+      #desktopModalForm select {
+        width: 100%;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--bg);
+        color: var(--text);
+        padding: 6px 8px;
+        font: inherit;
+      }
+      .desktop-compose {
+        padding: 12px 18px;
+        border-top: 1px solid var(--border);
+      }
+      .desktop-compose textarea {
+        resize: vertical;
+        min-height: 70px;
+      }
+      .desktop-controls,
+      .desktop-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .desktop-controls {
+        margin-top: 8px;
+      }
+      .desktop-controls select {
+        width: auto;
+        max-width: 220px;
+      }
+      .desktop-controls label {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 12px;
+      }
+      .desktop-controls input[type='checkbox'] {
+        width: auto;
+      }
+      .desktop-note {
+        color: var(--muted);
+        font-size: 12px;
+        margin: 6px 0;
+      }
+      .desktop-notice {
+        padding: 8px 12px;
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        margin: 8px 0;
+        white-space: pre-wrap;
+      }
+      .desktop-notice.error {
+        color: var(--error);
+      }
+      .desktop-empty-wrap {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 0 16px;
+      }
+      .desktop-empty-cta {
+        margin: 28px auto 24px;
+        max-width: 520px;
+        width: 100%;
+        font-style: normal;
+      }
+      .desktop-health {
+        white-space: normal;
+        text-align: left;
+        font-style: normal;
+        background: var(--surface);
+        padding: 12px 14px;
+        margin: 12px 0 16px;
+      }
+      .desktop-health > div {
+        margin: 2px 0;
+      }
+      .desktop-health .desktop-note:last-child {
+        margin-bottom: 0;
+      }
+      .desktop-empty-actions {
+        display: flex;
+        gap: 8px;
+        justify-content: center;
+        flex-wrap: wrap;
+      }
+      .desktop-metrics {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .desktop-metrics strong {
+        color: var(--text);
+      }
+      .desktop-events {
+        max-height: 220px;
+        overflow: auto;
+      }
+      .desktop-persisted {
+        border-top: 1px solid var(--border);
+        padding: 12px;
+      }
+      .desktop-persisted button {
+        margin: 4px 0;
+        width: 100%;
+        text-align: left;
+      }
+      #desktopModalRoot .modal {
+        width: min(640px, calc(100vw - 32px));
+        min-width: 0;
+        max-height: 90vh;
+        overflow-y: auto;
+      }
+      #desktopModalForm select {
+        min-height: 34px;
+      }
+      @media (max-width: 1000px) {
+        .desktop-layout {
+          grid-template-columns: 1fr;
+          overflow: auto;
+        }
+        .desktop-conversation {
+          min-height: 480px;
+        }
+        .desktop-inspector {
+          overflow: visible;
+        }
+        .header {
+          flex-wrap: wrap;
+          padding: 8px 12px;
+          gap: 6px;
+        }
+        .tabs {
+          flex-wrap: wrap;
+          margin-left: 0;
+        }
+      }
       #forgeStartBuild {
         margin-top: 8px;
         padding: 8px 14px;
@@ -959,6 +1193,7 @@
           <button class="tab" role="tab" aria-selected="false" data-tab="council">Council</button>
           <button class="tab" role="tab" aria-selected="false" data-tab="forge">Forge</button>
           <button class="tab" role="tab" aria-selected="false" data-tab="workflow">Runs</button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="desktop">Desktop / Sessions</button>
         </nav>
         <div class="grow"></div>
         <small id="spend" title="Spend recorded in the run ledger over the last 24h, across every engine"></small>
@@ -971,7 +1206,12 @@
           <button id="autoloopNew" hidden>+ New autoloop</button>
           <button id="councilNew" hidden>+ New council</button>
           <button id="forgeNew" hidden>+ New forge</button>
+          <div id="desktopActions" class="desktop-actions" hidden>
+            <button id="desktopNew" class="primary">+ New session</button>
+            <button id="desktopImport">Browse / import</button>
+          </div>
           <ul class="runlist" id="runlist"></ul>
+          <div id="desktopPersisted" class="desktop-persisted" hidden></div>
         </aside>
 
         <main class="main" id="main">
@@ -1024,12 +1264,85 @@
       </div>
     </div>
 
+    <div id="desktopModalRoot" class="modal-root" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="desktopModalTitle">
+        <div class="modal-header">
+          <h2 id="desktopModalTitle">New Desktop session</h2>
+          <button id="desktopModalClose" type="button" aria-label="Close">×</button>
+        </div>
+        <form id="desktopModalForm" class="modal-body" autocomplete="off">
+          <p class="desktop-note">
+            Codex Desktop must be running with its native Relay connected. New sessions require an exact saved local
+            Desktop project root. Save the folder in Desktop first if it is missing here.
+          </p>
+          <label
+            >Saved Desktop project<select id="desktopProject" name="project">
+              <option value="">Loading projects…</option>
+            </select></label
+          >
+          <label id="desktopThreadLabel" hidden
+            >Native Desktop thread<select id="desktopThread" name="thread">
+              <option value="">Choose a thread</option>
+            </select></label
+          >
+          <label
+            >Managed session name<input name="name" id="desktopSessionName" required placeholder="desktop-work"
+          /></label>
+          <label
+            >Actual project directory<input name="cwd" id="desktopCwd" placeholder="Exact saved local project root"
+          /></label>
+          <label id="desktopModelLabel"
+            >Model<select id="desktopNewModel" name="model">
+              <option value="">Desktop default</option>
+            </select></label
+          >
+          <label id="desktopEffortLabel"
+            >Reasoning effort<select id="desktopNewEffort" name="effort">
+              <option value="">Desktop default</option>
+            </select></label
+          >
+          <div id="desktopRelaySetup" class="desktop-panel" hidden>
+            <h3>Relay executor context</h3>
+            <p class="desktop-note">
+              The Relay uses a dedicated native thread as its calling context. This is not a Claw executor engine.
+              Select a dedicated thread above, then configure it explicitly.
+            </p>
+            <button id="desktopSetExecutor" type="button">Use selected thread as Relay executor</button>
+          </div>
+          <div id="desktopModalNotice" class="desktop-notice" hidden role="status"></div>
+          <div class="modal-footer">
+            <button id="desktopModalRefresh" type="button">Refresh lists</button>
+            <button id="desktopModalCancel" type="button">Cancel</button
+            ><button id="desktopModalSubmit" class="primary" type="submit">Create session</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <script>
       // ─── State ────────────────────────────────────────────────────
       const state = {
         tab: 'autoloop',
         selectedId: null,
         runs: [],
+        desktop: {
+          sessions: [],
+          persisted: [],
+          relay: null,
+          projects: [],
+          threads: [],
+          models: [],
+          detail: null,
+          stats: null,
+          inspection: null,
+          events: [],
+          eventSource: null,
+          mode: 'new',
+          seq: 0,
+          refreshTimer: null,
+          refreshing: false,
+          deliveryId: null,
+        },
         // autoloop run-detail caches keyed by run_id
         autoloop: {
           state: null,
@@ -1094,7 +1407,11 @@
               ? 'Council sessions'
               : tab === 'forge'
                 ? 'Forge apps'
-                : 'Workflow runs';
+                : tab === 'desktop'
+                  ? 'Managed sessions'
+                  : 'Workflow runs';
+        $('desktopActions').hidden = tab !== 'desktop';
+        $('desktopPersisted').hidden = tab !== 'desktop';
         $('forgeNew').hidden = tab !== 'forge';
         $('councilNew').hidden = tab !== 'council';
         $('autoloopNew').hidden = tab !== 'autoloop';
@@ -1105,6 +1422,17 @@
       }
 
       function closeStreams() {
+        state.desktop.seq++;
+        state.desktop.refreshing = false;
+        if (state.desktop.eventSource) {
+          state.desktop.eventSource.close();
+          state.desktop.eventSource = null;
+        }
+        clearTimeout(state.desktop.refreshTimer);
+        state.desktop.detail = null;
+        state.desktop.stats = null;
+        state.desktop.inspection = null;
+        state.desktop.deliveryId = null;
         if (state.autoloop.eventSource) {
           state.autoloop.eventSource.close();
           state.autoloop.eventSource = null;
@@ -1133,6 +1461,59 @@
       }
 
       function renderEmptyMain() {
+        if (state.tab === 'desktop') {
+          const relay = state.desktop.relay;
+          const connection =
+            relay?.connected === true ? 'Connected' : relay?.connected === false ? 'Not connected' : 'Not yet reported';
+          const executor =
+            relay?.configured === true
+              ? 'Configured'
+              : relay?.configured === false
+                ? 'Not configured'
+                : 'Not yet reported';
+          $('main').innerHTML =
+            `<div class="desktop-empty-wrap"><div class="empty empty-cta desktop-empty-cta"><h2>Codex Desktop sessions</h2>
+            <p>Create a managed session in a saved local Desktop project, or browse and import a native thread.</p>
+            <section class="desktop-notice desktop-health" aria-label="Native Desktop Relay health">
+              <div><strong>Native Relay:</strong> ${escapeHtml(connection)}</div>
+              <div><strong>Dedicated executor:</strong> ${escapeHtml(executor)}</div>
+              ${relay?.executorThreadId ? `<div class="desktop-note">Thread: <code>${escapeHtml(relay.executorThreadId)}</code></div>` : ''}
+              ${relay?.error ? `<div class="desktop-note">${escapeHtml(relay.error)}</div>` : ''}
+              <p class="desktop-note">This is the last reported native Relay state, separate from the dashboard’s HTTP connection. Keep Codex Desktop running; actual tasks use its native pipe.</p>
+              ${
+                relay?.configured === false
+                  ? `<p class="desktop-note">${relay.autoBootstrap === false ? 'Automatic initialization is disabled.' : 'The first native action initializes an internal Relay thread using a short-lived app-server.'} Initialize now, or use <code>clawo desktop bootstrap-executor</code> / <code>set-executor &lt;thread-id&gt;</code>. Disable automatic setup with <code>CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1</code>.</p>`
+                  : ''
+              }
+            </section>
+            <p>Desktop owns the task. Native approvals and interruption remain in the Desktop UI.</p>
+            <div class="desktop-empty-actions"><button id="desktopEmptyNew" type="button">+ New session</button>
+            <button id="desktopEmptyRefresh" type="button">Refresh status</button>
+            ${relay?.configured === false ? '<button id="desktopEmptyBootstrap" type="button">Initialize Relay executor</button>' : ''}</div>
+            <p id="desktopEmptyBootstrapNotice" class="desktop-note" role="status" hidden></p></div></div>`;
+          $('desktopEmptyNew').onclick = () => openDesktopLauncher('new');
+          $('desktopEmptyRefresh').onclick = refreshDesktopOverview;
+          const bootstrap = $('desktopEmptyBootstrap');
+          if (bootstrap)
+            bootstrap.onclick = async () => {
+              bootstrap.disabled = true;
+              bootstrap.textContent = 'Initializing…';
+              try {
+                await desktopApi('/codex-desktop/bootstrap-executor', {});
+                await refreshDesktopOverview();
+              } catch (err) {
+                const notice = $('desktopEmptyBootstrapNotice');
+                if (notice) {
+                  notice.hidden = false;
+                  notice.textContent = err.message;
+                }
+              } finally {
+                bootstrap.disabled = false;
+                bootstrap.textContent = 'Initialize Relay executor';
+              }
+            };
+          return;
+        }
         // When the sidebar list is empty, invite the user to start their
         // first run. Otherwise just say "pick one". The button delegates
         // to the same launcher trigger as the sidebar "+ New" button.
@@ -1160,6 +1541,8 @@
 
       // ─── List polling ─────────────────────────────────────────────
       async function refreshList() {
+        if (state.tab === 'desktop') return refreshDesktopOverview();
+        const requestedTab = state.tab;
         try {
           const url =
             state.tab === 'autoloop'
@@ -1175,6 +1558,7 @@
               : {};
           const r = await fetch(url, opts);
           const j = await r.json();
+          if (state.tab !== requestedTab) return;
           state.runs = state.tab === 'council' ? j.councils || [] : j.runs || [];
           renderList();
           // Refresh the empty-state CTA — runs may have just appeared or
@@ -1211,6 +1595,7 @@
       setInterval(refreshSpend, 30000);
 
       function renderList() {
+        if (state.tab === 'desktop') return renderDesktopList();
         const ul = $('runlist');
         if (state.runs.length === 0) {
           const noun =
@@ -1354,8 +1739,781 @@
         if (state.tab === 'autoloop') openAutoloop(id);
         else if (state.tab === 'council') openCouncil(id);
         else if (state.tab === 'workflow') openWorkflow(id);
-        else openForgeRun(id);
+        else if (state.tab === 'desktop') {
+          openDesktopEvents();
+          openDesktopSession(id);
+        } else openForgeRun(id);
       }
+
+      // ─── Desktop / managed sessions ───────────────────────────────
+      // All mutations go through authenticated, same-origin server routes. No native IPC here.
+      const desktopObject = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+      function desktopArray(value, key) {
+        let v = value;
+        for (let i = 0; i < 5; i++) {
+          if (Array.isArray(v)) return v;
+          if (!v || typeof v !== 'object') break;
+          if (Array.isArray(v[key])) return v[key];
+          v = v.data ?? v.result ?? v[key];
+        }
+        return [];
+      }
+      function desktopThread(value) {
+        const v = desktopObject(value);
+        return desktopObject(
+          v.thread ?? v.native?.thread ?? v.native?.data?.thread ?? v.native ?? v.data?.thread ?? v.data ?? v,
+        );
+      }
+      const desktopJson = (v) => escapeHtml(JSON.stringify(v ?? null, null, 2));
+      const desktopNumber = (v) => (typeof v === 'number' && Number.isFinite(v) ? v.toLocaleString() : '—');
+      async function desktopApi(route, body) {
+        const r = await fetch(
+          route,
+          body === undefined
+            ? {}
+            : {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+              },
+        );
+        const j = await r.json();
+        if (!r.ok || j.ok === false) throw new Error(j.error || j.reason || `HTTP ${r.status}`);
+        return j;
+      }
+      function desktopNotice(text, error = false, modal = false) {
+        const el = $(modal ? 'desktopModalNotice' : 'desktopNotice');
+        if (!el) return;
+        el.hidden = !text;
+        el.classList.toggle('error', error);
+        el.textContent = text;
+      }
+      function applyDesktopOverview(j) {
+        const d = state.desktop;
+        d.sessions = desktopArray(j, 'sessions');
+        d.persisted = desktopArray(j, 'persisted');
+        d.relay = j.relay ?? d.relay;
+        state.runs = d.sessions;
+        renderDesktopList();
+        if (!state.selectedId) renderEmptyMain();
+      }
+      async function refreshDesktopOverview() {
+        try {
+          const j = await desktopApi('/sessions/overview');
+          if (state.tab !== 'desktop') return;
+          applyDesktopOverview(j);
+          openDesktopEvents();
+          $('status').textContent = 'connected';
+        } catch (err) {
+          if (state.tab !== 'desktop') return;
+          $('status').textContent = 'disconnected';
+          if (!state.selectedId) $('main').innerHTML = `<div class="empty">${escapeHtml(err.message)}</div>`;
+        }
+      }
+      function openDesktopEvents() {
+        const d = state.desktop;
+        if (state.tab !== 'desktop' || d.eventSource) return;
+        const es = new EventSource('/sessions/events');
+        d.eventSource = es;
+        es.addEventListener('snapshot', (e) => {
+          if (state.tab !== 'desktop') return;
+          try {
+            applyDesktopOverview(JSON.parse(e.data));
+          } catch {
+            /* malformed snapshot ignored */
+          }
+        });
+        es.addEventListener('session-event', (e) => {
+          if (state.tab !== 'desktop') return;
+          try {
+            const item = JSON.parse(e.data);
+            d.events.push(item);
+            d.events = d.events.slice(-150);
+            if (item.session?.name) {
+              const index = d.sessions.findIndex((s) => s.name === item.session.name);
+              if (index >= 0) d.sessions[index] = item.session;
+              else d.sessions.push(item.session);
+              renderDesktopList();
+            }
+            if (item.name === state.selectedId || item.session?.name === state.selectedId) {
+              renderDesktopEvents();
+              // Coalesce event bursts without restarting the SSE connection or clearing the draft.
+              if (!d.refreshTimer)
+                d.refreshTimer = setTimeout(() => {
+                  d.refreshTimer = null;
+                  if (state.tab === 'desktop' && state.selectedId) refreshDesktopDetail(state.selectedId);
+                }, 700);
+            }
+          } catch {
+            /* malformed event ignored */
+          }
+        });
+        es.onopen = () => {
+          if (state.tab === 'desktop') $('status').textContent = 'live';
+        };
+        es.onerror = () => {
+          if (state.tab === 'desktop') $('status').textContent = 'reconnecting';
+        };
+      }
+      function renderDesktopList() {
+        const d = state.desktop;
+        $('runlist').innerHTML = d.sessions.length
+          ? d.sessions
+              .map((s) => {
+                const native = desktopThread(s.desktopState?.native);
+                const label = native.title || s.name;
+                const status = native.status ?? (s.paused ? 'paused' : s.stats?.isReady ? 'ready' : 'starting');
+                return `<li class="runItem" data-name="${escapeHtml(s.name)}" aria-selected="${s.name === state.selectedId}">
+            <div class="id">${escapeHtml(label)}</div><div class="meta"><span>${escapeHtml(s.name)}</span>
+            <span class="badge">${escapeHtml(typeof status === 'object' ? JSON.stringify(status) : status)}</span>
+            <span>${escapeHtml(s.engine || 'claude')}</span></div><div class="meta">${escapeHtml(s.cwd || '')}</div></li>`;
+              })
+              .join('')
+          : '<li class="empty">No managed sessions.</li>';
+        $('runlist')
+          .querySelectorAll('[data-name]')
+          .forEach(
+            (el) =>
+              (el.onclick = () => {
+                state.selectedId = el.dataset.name;
+                renderDesktopList();
+                openDetail(state.selectedId);
+              }),
+          );
+        const names = new Set(d.sessions.map((s) => s.name));
+        const persisted = d.persisted.filter((p) => p.engine === 'codex-desktop' && !names.has(p.name));
+        $('desktopPersisted').hidden = state.tab !== 'desktop' || !persisted.length;
+        $('desktopPersisted').innerHTML =
+          '<strong>Saved sessions</strong>' +
+          persisted
+            .map(
+              (p, i) =>
+                `<button type="button" data-restore="${i}">${escapeHtml(p.name || p.threadId || 'Saved Desktop session')} · Restore</button>`,
+            )
+            .join('');
+        $('desktopPersisted')
+          .querySelectorAll('[data-restore]')
+          .forEach(
+            (btn) =>
+              (btn.onclick = async () => {
+                btn.disabled = true;
+                try {
+                  const result = await desktopApi('/codex-desktop/restore', {
+                    name: persisted[Number(btn.dataset.restore)].name,
+                  });
+                  if (Array.isArray(result.unavailable) && result.unavailable.length)
+                    throw new Error(result.unavailable.map((s) => `${s.name}: ${s.reason}`).join('; '));
+                  await refreshDesktopOverview();
+                } catch (err) {
+                  alert(`Restore failed: ${err.message}`);
+                } finally {
+                  btn.disabled = false;
+                }
+              }),
+          );
+      }
+      async function openDesktopSession(name) {
+        const d = state.desktop;
+        const session = d.sessions.find((s) => s.name === name);
+        const native = session?.engine === 'codex-desktop';
+        d.deliveryId = null;
+        $('main').innerHTML = `<div class="topbar"><strong id="desktopTitle">${escapeHtml(name)}</strong>
+          <div class="desktop-toolbar"><button id="desktopRefresh">Refresh</button>${native ? '<button id="desktopOpen">Open in Desktop</button><button id="desktopRename">Rename</button>' : ''}</div>
+          <div class="desktop-metrics" id="desktopMetrics"></div></div>
+          <div class="desktop-layout"><section class="desktop-conversation"><div id="desktopTranscript" class="desktop-transcript"><div class="empty">Loading thread…</div></div>
+            <form id="desktopCompose" class="desktop-compose"><div id="desktopNotice" class="desktop-notice" role="status" hidden></div>
+            ${
+              native
+                ? `<textarea id="desktopMessage" aria-label="Message" placeholder="Message this native Desktop thread"></textarea>
+              <div class="desktop-controls"><select id="desktopModel" aria-label="Model for next send"><option value="">Desktop default model</option></select>
+              <select id="desktopEffort" aria-label="Reasoning effort for next send"><option value="">Desktop default effort</option></select>
+              <label><input id="desktopPlan" type="checkbox" />Request a plan</label><button class="primary" id="desktopSend" type="submit">Send</button>
+              <button type="button" id="desktopWait">Wait for delivery</button></div>
+              <details><summary class="desktop-note">Prompt-only file / image references</summary><textarea id="desktopFiles" aria-label="File references" placeholder="File paths, one per line" rows="2"></textarea><textarea id="desktopImages" aria-label="Image path references" placeholder="Image paths, one per line" rows="2"></textarea>
+              <p class="desktop-note">Paths are inserted into prompt text only. They are not native attachments or native image inputs.</p></details>
+              <p class="desktop-note">Model and effort apply to the next send. “Request a plan” is a prompt instruction, not native Plan mode or enforced read-only access. Approvals and interruption require Desktop UI. A wait timeout never cancels the task.</p>`
+                : '<p class="desktop-note">This is a non-Desktop managed session. Its live status and events are shown here; use the existing session tools to send messages.</p>'
+            }
+            </form></section><aside class="desktop-inspector" id="desktopInspector"></aside></div>`;
+        $('desktopRefresh').onclick = () => refreshDesktopDetail(name, true);
+        if (native) {
+          $('desktopOpen').onclick = () => desktopMutation('open', { target: name });
+          $('desktopRename').onclick = () => {
+            const title = prompt('Native Desktop thread title:');
+            if (title?.trim()) desktopMutation('rename', { target: name, title: title.trim() });
+          };
+          $('desktopCompose').onsubmit = submitDesktopMessage;
+          $('desktopWait').onclick = waitDesktopDelivery;
+          $('desktopModel').onchange = () => populateDesktopEfforts('desktopModel', 'desktopEffort');
+          if (!d.models.length) {
+            try {
+              d.models = desktopArray(await desktopApi('/codex-desktop/models'), 'models');
+            } catch {
+              /* Desktop default remains available */
+            }
+          }
+          if (state.tab !== 'desktop' || state.selectedId !== name) return;
+          populateDesktopModels('desktopModel', session?.model);
+          populateDesktopEfforts('desktopModel', 'desktopEffort');
+        }
+        await refreshDesktopDetail(name, true);
+      }
+      async function refreshDesktopDetail(name, inspection = false) {
+        const d = state.desktop;
+        if (d.refreshing || state.tab !== 'desktop' || state.selectedId !== name) return;
+        d.refreshing = true;
+        const seq = d.seq;
+        const session = d.sessions.find((s) => s.name === name);
+        const native = session?.engine === 'codex-desktop';
+        try {
+          const status = await desktopApi('/session/status?name=' + encodeURIComponent(name));
+          const hasThread =
+            status.desktopState?.threadId || status.claudeSessionId || status.session?.desktopState?.threadId;
+          const read =
+            native && hasThread ? await desktopApi('/codex-desktop/read?target=' + encodeURIComponent(name)) : {};
+          let inspect = d.inspection;
+          if (native && (inspection || !inspect)) {
+            try {
+              inspect = await desktopApi('/codex-desktop/inspect?target=' + encodeURIComponent(name));
+            } catch (err) {
+              inspect = { unavailable: err.message };
+            }
+          }
+          if (seq !== d.seq || state.tab !== 'desktop' || state.selectedId !== name) return;
+          d.stats = status;
+          d.detail = read;
+          d.inspection = inspect;
+          renderDesktopDetail(native);
+        } catch (err) {
+          if (seq === d.seq && state.selectedId === name) desktopNotice(err.message, true);
+        } finally {
+          d.refreshing = false;
+        }
+      }
+      function desktopMessageText(item) {
+        if (typeof item === 'string') return item;
+        if (!item || typeof item !== 'object') return '';
+        if (typeof item.text === 'string') return item.text;
+        if (typeof item.message === 'string') return item.message;
+        if (typeof item.content === 'string') return item.content;
+        if (Array.isArray(item.content)) return item.content.map(desktopMessageText).filter(Boolean).join('\n');
+        if (Array.isArray(item.summary)) return item.summary.map(desktopMessageText).filter(Boolean).join('\n');
+        return '';
+      }
+      function renderDesktopDetail(native) {
+        const d = state.desktop,
+          status = d.stats || {};
+        const ds = status.desktopState ?? status.session?.desktopState ?? {};
+        const thread = desktopThread(d.detail);
+        const stats = status.stats ?? status.session?.stats ?? {};
+        const context = thread.contextUsage ?? thread.tokenUsage ?? {};
+        const rollout = ds.rollout ?? d.inspection?.rollout ?? {};
+        const pendingValue =
+          thread.pendingInteractions ??
+          thread.pendingRequests ??
+          thread.pendingApproval ??
+          thread.pendingInput ??
+          ds.pendingRequests ??
+          [];
+        const pending = Array.isArray(pendingValue)
+          ? pendingValue
+          : Object.keys(desktopObject(pendingValue)).length
+            ? [pendingValue]
+            : [];
+        const subagentsValue = d.inspection?.subagents ?? d.inspection?.subAgents ?? rollout.subAgents ?? [];
+        const subagents = Array.isArray(subagentsValue) ? subagentsValue : desktopArray(subagentsValue, 'agents');
+        const contextWindow = context.contextWindow ?? context.context_window ?? rollout.contextWindow;
+        $('desktopTitle').textContent = thread.title || status.name || state.selectedId;
+        if (native) {
+          const hasThread = Boolean(ds.threadId || thread.id);
+          $('desktopOpen').disabled = !hasThread;
+          $('desktopRename').disabled = !hasThread;
+        }
+        const metric = (label, value) => `<span>${escapeHtml(label)} <strong>${escapeHtml(value)}</strong></span>`;
+        $('desktopMetrics').innerHTML =
+          metric('Input', desktopNumber(stats.tokensIn)) +
+          metric('Cached', desktopNumber(stats.cachedTokens)) +
+          metric('Output', desktopNumber(stats.tokensOut)) +
+          metric(
+            'Context',
+            (stats.contextPercent === undefined ? '—' : stats.contextPercent + '%') +
+              (contextWindow ? ' / ' + desktopNumber(contextWindow) : ''),
+          ) +
+          metric('Subagents', Array.isArray(subagents) ? subagents.length : '—') +
+          metric('Pending requests', Array.isArray(pending) ? pending.length : '—');
+        const turns = desktopArray(thread, 'turns').length
+          ? desktopArray(thread, 'turns')
+          : desktopArray(d.detail, 'turns');
+        let messages = '';
+        for (const turn of turns) {
+          const items = [...desktopArray(turn, 'items')];
+          if (!items.length && desktopMessageText(turn)) items.push(turn);
+          messages += items
+            .map((item) => {
+              const role = item.role ?? item.type ?? 'message';
+              const text = desktopMessageText(item);
+              return `<article class="desktop-message ${role === 'user' || role === 'userMessage' ? 'user' : ''}"><div class="role">${escapeHtml(role)} · ${escapeHtml(turn.status || '')}</div>
+              ${text ? `<div class="message-text">${escapeHtml(text)}</div>` : `<details><summary>${escapeHtml(item.name || item.type || 'Native item')}</summary><pre>${desktopJson(item)}</pre></details>`}</article>`;
+            })
+            .join('');
+        }
+        if (!messages && Array.isArray(rollout.history)) {
+          messages = rollout.history
+            .filter(
+              (e) =>
+                e.type === 'message' ||
+                e.type === 'agent_message' ||
+                e.type === 'user_message' ||
+                e.payload?.type === 'message' ||
+                e.payload?.type === 'agent_message' ||
+                e.payload?.type === 'user_message',
+            )
+            .map((e) => {
+              const text = desktopMessageText(e.payload);
+              return text
+                ? `<article class="desktop-message"><div class="role">${escapeHtml(e.payload?.role || e.type)} · observed rollout</div><div class="message-text">${escapeHtml(text)}</div></article>`
+                : '';
+            })
+            .join('');
+        }
+        const transcript = $('desktopTranscript');
+        const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 100;
+        transcript.innerHTML =
+          messages ||
+          `<div class="empty">${native ? (ds.threadId || thread.id ? 'No native messages reported yet. The exact native thread snapshot is available in the inspector.' : 'Ready to start. Your first message creates the native Desktop thread in the selected saved project.') : 'Live managed-session status and events are available in the inspector.'}</div>`;
+        if (atBottom) transcript.scrollTop = transcript.scrollHeight;
+        const panel = (title, content) =>
+          `<section class="desktop-panel"><h3>${escapeHtml(title)}</h3>${content}</section>`;
+        const jsonDetails = (label, value) =>
+          `<details><summary>${escapeHtml(label)}</summary><pre>${desktopJson(value)}</pre></details>`;
+        const nativeGoal = ds.nativeGoal ?? d.inspection?.nativeGoal ?? thread.goal;
+        const clawGoal = ds.clawGoal ?? d.inspection?.clawGoal;
+        const proposal = ds.proposedGoal ?? d.inspection?.proposedGoal;
+        const goalDraft = $('desktopGoalObjective')?.value || '';
+        const goalBudgetDraft = $('desktopGoalBudget')?.value || '';
+        $('desktopInspector').innerHTML =
+          panel(
+            'Session',
+            `<div>${escapeHtml(status.engine || '')} · ${escapeHtml(status.model || thread.model || '')}</div><div class="desktop-note">${escapeHtml(status.cwd || thread.cwd || '')}</div><div class="desktop-note">Thread: ${escapeHtml(ds.threadId || thread.id || '')}</div>${jsonDetails('Session statistics', stats)}`,
+          ) +
+          (native
+            ? panel(
+                'Native interactions',
+                `<p class="desktop-note">Approvals, questions, and native task interruption must be handled in Codex Desktop. Claw cannot grant approval by sending prompt text.</p><button id="desktopInteractionOpen" type="button">Open Desktop to respond / interrupt</button>${jsonDetails('Pending requests', pending)}`,
+              ) +
+              panel(
+                'Native goal · read-only',
+                nativeGoal
+                  ? `<p>${escapeHtml(nativeGoal.objective || '')}</p>${jsonDetails('Native goal state', nativeGoal)}`
+                  : '<p class="desktop-note">No native Desktop goal reported. Native goal controls are not exposed by this Relay.</p>',
+              ) +
+              panel(
+                'Claw-managed goal',
+                `<p class="desktop-note">Separate from the native goal. Propose an objective, then explicitly confirm it before Claw starts its loop.</p>${jsonDetails('Claw goal state', { goal: clawGoal ?? null, proposal: proposal ?? null })}
+            <form id="desktopGoalForm"><textarea id="desktopGoalObjective" aria-label="Claw goal objective" placeholder="Claw-managed objective" rows="2"></textarea><input id="desktopGoalBudget" aria-label="Goal token budget" type="number" min="1" placeholder="Token budget (optional)" /><button type="submit">Propose goal</button></form>
+            <div class="desktop-controls"><button data-goal="confirm" ${proposal ? '' : 'disabled'}>Confirm proposal</button><button data-goal="pause">Pause Claw loop</button><button data-goal="resume">Resume Claw loop</button><button data-goal="clear">Clear Claw goal</button></div>`,
+              ) +
+              panel(
+                'Native capabilities',
+                jsonDetails('Skills', d.inspection?.skills ?? 'Not reported') +
+                  jsonDetails('Plugins', d.inspection?.plugins ?? 'Not reported') +
+                  jsonDetails('MCP servers', d.inspection?.mcp ?? d.inspection?.mcpServers ?? 'Not reported') +
+                  jsonDetails('Subagents', subagents) +
+                  jsonDetails('Subagent token totals', rollout.subAgentTotals ?? 'Not reported') +
+                  jsonDetails('Quota', status.quota ?? d.inspection?.quota ?? 'Not reported') +
+                  jsonDetails(
+                    'Attachments',
+                    d.inspection?.attachments ?? 'Use Refresh attachments to query native attachments',
+                  ) +
+                  '<button id="desktopAttachments" type="button">Refresh native attachments</button><pre id="desktopAttachmentResult"></pre>',
+              )
+            : '') +
+          panel('Live session events', '<div id="desktopEventLog" class="desktop-events"></div>') +
+          panel(
+            'Inspector',
+            jsonDetails('Native metadata / thread snapshot', d.detail) +
+              jsonDetails('Inspection result', d.inspection) +
+              jsonDetails('Relay state', ds.relay ?? d.relay) +
+              jsonDetails('Delivery receipts', ds.receipts ?? []),
+          );
+        renderDesktopEvents();
+        if (native) {
+          $('desktopGoalObjective').value = goalDraft;
+          $('desktopGoalBudget').value = goalBudgetDraft;
+          $('desktopInteractionOpen').disabled = !Boolean(ds.threadId || thread.id);
+          $('desktopInteractionOpen').onclick = () => desktopMutation('open', { target: state.selectedId });
+          $('desktopGoalForm').onsubmit = (e) => {
+            e.preventDefault();
+            const objective = $('desktopGoalObjective').value.trim();
+            if (!objective) return;
+            const tokenBudget = Number($('desktopGoalBudget').value) || undefined;
+            desktopMutation('goal', {
+              name: state.selectedId,
+              action: 'set',
+              objective,
+              tokenBudget,
+              requireConfirmation: true,
+            });
+          };
+          $('desktopInspector')
+            .querySelectorAll('[data-goal]')
+            .forEach(
+              (b) =>
+                (b.onclick = () => {
+                  if (
+                    b.dataset.goal === 'confirm' &&
+                    !confirm(
+                      'Start this Claw-managed goal loop? This does not change or control the native Desktop goal.',
+                    )
+                  )
+                    return;
+                  desktopMutation('goal', { name: state.selectedId, action: b.dataset.goal });
+                }),
+            );
+          $('desktopAttachments').onclick = async () => {
+            try {
+              $('desktopAttachmentResult').textContent = JSON.stringify(
+                await desktopApi('/codex-desktop/attachments', { name: state.selectedId, action: 'list' }),
+                null,
+                2,
+              );
+            } catch (err) {
+              desktopNotice(err.message, true);
+            }
+          };
+        }
+      }
+      function renderDesktopEvents() {
+        const el = $('desktopEventLog');
+        if (!el) return;
+        const events = state.desktop.events
+          .filter((e) => e.name === state.selectedId || e.session?.name === state.selectedId)
+          .slice(-40);
+        el.innerHTML = events.length
+          ? events
+              .map(
+                (e) =>
+                  `<details><summary>${escapeHtml(e.type || 'session-event')}</summary><pre>${desktopJson(e.event ?? e.session ?? e)}</pre></details>`,
+              )
+              .join('')
+          : '<p class="desktop-note">Waiting for session events…</p>';
+      }
+      async function desktopMutation(action, body) {
+        const name = state.selectedId;
+        try {
+          const result = await desktopApi('/codex-desktop/' + action, body);
+          if (state.selectedId !== name || state.tab !== 'desktop') return;
+          desktopNotice(
+            result.reason ||
+              result.note ||
+              (result.requiresDesktopUi ? 'Continue in Codex Desktop.' : `${action} completed.`),
+          );
+          await refreshDesktopDetail(name, true);
+          await refreshDesktopOverview();
+        } catch (err) {
+          if (state.selectedId === name) desktopNotice(err.message, true);
+        }
+      }
+      async function submitDesktopMessage(e) {
+        e.preventDefault();
+        const name = state.selectedId;
+        const message = $('desktopMessage').value.trim();
+        if (!message) return;
+        const send = $('desktopSend');
+        send.disabled = true;
+        const requestId =
+          typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `dashboard-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const paths = (id) =>
+          $(id)
+            .value.split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+        try {
+          const result = await desktopApi('/codex-desktop/submit', {
+            name,
+            message,
+            requestId,
+            model: $('desktopModel').value || undefined,
+            effort: $('desktopEffort').value || undefined,
+            plan: $('desktopPlan').checked || undefined,
+            filePaths: paths('desktopFiles'),
+            imagePaths: paths('desktopImages'),
+          });
+          if (state.tab !== 'desktop' || state.selectedId !== name) return;
+          const receipt = result.receipt ?? result;
+          state.desktop.deliveryId = result.deliveryId ?? receipt.deliveryId;
+          $('desktopMessage').value = '';
+          desktopNotice(
+            `Delivery ${state.desktop.deliveryId || '(id not reported)'}: ${receipt.status || 'submitted'}. ${receipt.status === 'unconfirmed' ? 'Do not resend automatically; inspect the Desktop thread.' : 'Use Wait for delivery to observe completion.'}`,
+          );
+          await refreshDesktopDetail(name);
+        } catch (err) {
+          if (state.selectedId === name)
+            desktopNotice(
+              `Submit could not be confirmed: ${err.message}. Do not resend automatically; inspect the Desktop thread first. Request id: ${requestId}`,
+              true,
+            );
+        } finally {
+          if (send.isConnected) send.disabled = false;
+        }
+      }
+      async function waitDesktopDelivery() {
+        const name = state.selectedId;
+        const button = $('desktopWait');
+        button.disabled = true;
+        desktopNotice(
+          'Observing the delivery for up to 60 seconds. This does not cancel or interrupt the native task.',
+        );
+        try {
+          const result = await desktopApi('/codex-desktop/wait', {
+            name,
+            deliveryId: state.desktop.deliveryId || undefined,
+            timeout: 60000,
+          });
+          if (state.tab !== 'desktop' || state.selectedId !== name) return;
+          desktopNotice(JSON.stringify(result, null, 2));
+          await refreshDesktopDetail(name);
+        } catch (err) {
+          if (state.selectedId === name) desktopNotice(err.message + ' Native task not cancelled.', true);
+        } finally {
+          if (button.isConnected) button.disabled = false;
+        }
+      }
+      function populateDesktopModels(id, selected = '') {
+        const el = $(id);
+        if (!el) return;
+        const models = state.desktop.models;
+        el.innerHTML =
+          '<option value="">Desktop default model</option>' +
+          models
+            .map((m) => {
+              const value = typeof m === 'string' ? m : (m.id ?? m.model);
+              return value
+                ? `<option value="${escapeHtml(value)}">${escapeHtml(typeof m === 'string' ? m : m.displayName || m.name || value)}</option>`
+                : '';
+            })
+            .join('');
+        if (selected && ![...el.options].some((o) => o.value === selected)) el.add(new Option(selected, selected));
+        el.value = selected;
+      }
+      function populateDesktopEfforts(modelId, effortId) {
+        const el = $(effortId),
+          selected = el.value;
+        const model = state.desktop.models.find((m) => typeof m !== 'string' && (m.id ?? m.model) === $(modelId).value);
+        const efforts = model?.supportedReasoningEfforts ?? model?.supported_reasoning_efforts ?? [];
+        el.innerHTML =
+          '<option value="">Desktop default effort</option>' +
+          efforts
+            .map((e) => {
+              const value = typeof e === 'string' ? e : (e.reasoningEffort ?? e.reasoning_effort ?? e.effort ?? e.id);
+              return value ? `<option value="${escapeHtml(value)}">${escapeHtml(value)}</option>` : '';
+            })
+            .join('');
+        if ([...el.options].some((o) => o.value === selected)) el.value = selected;
+      }
+      function desktopProjectChanged() {
+        const p = state.desktop.projects[Number($('desktopProject').value)];
+        if ($('desktopProject').value !== '' && p) $('desktopCwd').value = p.rootPath ?? p.path ?? p.cwd ?? '';
+        else $('desktopCwd').value = '';
+        if (state.desktop.mode === 'import') renderDesktopThreads();
+      }
+      function renderDesktopThreads() {
+        const d = state.desktop;
+        const project = $('desktopProject').value === '' ? null : d.projects[Number($('desktopProject').value)];
+        const cwd = project?.rootPath ?? project?.path ?? project?.cwd;
+        const projectId = project?.id ?? project?.projectId;
+        const threads = d.threads.filter(
+          (t) => !project || (projectId && t.projectId === projectId) || (cwd && t.cwd === cwd),
+        );
+        $('desktopThread').innerHTML =
+          '<option value="">Choose a native Desktop thread</option>' +
+          threads
+            .map(
+              (t) =>
+                `<option value="${escapeHtml(t.id ?? t.threadId)}">${escapeHtml(t.title || t.id || t.threadId)} · ${escapeHtml(t.cwd || '')}</option>`,
+            )
+            .join('');
+      }
+      async function openDesktopLauncher(mode, retry = false) {
+        const d = state.desktop;
+        const seq = (d.launchSeq = (d.launchSeq || 0) + 1);
+        d.mode = mode;
+        if (!retry) $('desktopModalForm').reset();
+        $('desktopModalTitle').textContent =
+          mode === 'import' ? 'Browse / import native Desktop threads' : 'New Desktop session';
+        $('desktopThreadLabel').hidden = mode !== 'import';
+        $('desktopRelaySetup').hidden = mode !== 'import';
+        $('desktopModelLabel').hidden = mode === 'import';
+        $('desktopEffortLabel').hidden = mode === 'import';
+        $('desktopCwd').required = mode !== 'import';
+        $('desktopModalSubmit').textContent = mode === 'import' ? 'Import thread' : 'Create session';
+        $('desktopModalSubmit').disabled = true;
+        $('desktopModalRefresh').disabled = true;
+        $('desktopSetExecutor').disabled = true;
+        $('desktopModalRoot').hidden = false;
+        for (const [id, label] of [
+          ['desktopProject', 'Loading projects…'],
+          ['desktopThread', 'Loading threads…'],
+          ['desktopNewModel', 'Loading models…'],
+          ['desktopNewEffort', 'Desktop default effort'],
+        ]) {
+          $(id).innerHTML = `<option value="">${label}</option>`;
+          $(id).disabled = true;
+        }
+        desktopNotice('', false, true);
+        try {
+          const results = await Promise.allSettled([
+            desktopApi('/codex-desktop/projects'),
+            desktopApi('/codex-desktop/models'),
+            mode === 'import' ? desktopApi('/codex-desktop/threads') : Promise.resolve({ threads: [] }),
+          ]);
+          if ($('desktopModalRoot').hidden || d.mode !== mode || d.launchSeq !== seq) return;
+          if (!state.desktop.relay?.configured && results[0].status === 'fulfilled') void refreshDesktopOverview();
+          const errors = [];
+          d.projects = results[0].status === 'fulfilled' ? desktopArray(results[0].value, 'projects') : [];
+          if (results[0].status === 'rejected') {
+            $('desktopProject').innerHTML = '<option value="">Projects unavailable — refresh to retry</option>';
+            errors.push('Projects: ' + results[0].reason.message);
+          } else {
+            $('desktopProject').innerHTML =
+              '<option value="">' +
+              (d.projects.length
+                ? mode === 'import'
+                  ? 'All saved projects'
+                  : 'Choose a saved local project'
+                : 'No saved projects reported') +
+              '</option>' +
+              d.projects
+                .map(
+                  (p, i) =>
+                    `<option value="${i}">${escapeHtml(p.name || p.title || p.rootPath || p.path || p.cwd || p.id || p.projectId)}</option>`,
+                )
+                .join('');
+            $('desktopProject').disabled = !d.projects.length;
+            if (!d.projects.length)
+              errors.push(
+                'No saved projects reported. Save the exact local folder in Codex Desktop, then refresh the lists. Arbitrary or ancestor directories cannot be substituted.',
+              );
+          }
+          d.models = results[1].status === 'fulfilled' ? desktopArray(results[1].value, 'models') : [];
+          if (results[1].status === 'rejected') {
+            $('desktopNewModel').innerHTML = '<option value="">Models unavailable — Desktop default only</option>';
+            errors.push('Models: ' + results[1].reason.message);
+          } else {
+            populateDesktopModels('desktopNewModel');
+            populateDesktopEfforts('desktopNewModel', 'desktopNewEffort');
+            $('desktopNewModel').disabled = false;
+            $('desktopNewEffort').disabled = false;
+          }
+          d.threads = [];
+          if (results[2].status === 'fulfilled') {
+            const rows = [
+              ...desktopArray(results[2].value, 'threads'),
+              ...desktopArray(results[2].value, 'pinnedThreads'),
+            ];
+            d.threads = [...new Map(rows.map((t) => [t.id ?? t.threadId, t])).values()];
+            renderDesktopThreads();
+            $('desktopThread').disabled = !d.threads.length;
+            $('desktopSetExecutor').disabled = !d.threads.length;
+            if (mode === 'import' && !d.threads.length)
+              $('desktopThread').innerHTML = '<option value="">No native threads reported</option>';
+          } else {
+            $('desktopThread').innerHTML = '<option value="">Threads unavailable — refresh to retry</option>';
+            errors.push('Threads: ' + results[2].reason.message);
+          }
+          $('desktopModalSubmit').disabled = mode === 'import' ? !d.threads.length : !d.projects.length;
+          if (errors.length)
+            desktopNotice(
+              errors.join('\n') + '\nAfter restoring Desktop Relay access, click Refresh lists to retry.',
+              true,
+              true,
+            );
+        } catch (err) {
+          if (d.launchSeq !== seq) return;
+          $('desktopProject').innerHTML = '<option value="">Projects unavailable — refresh to retry</option>';
+          $('desktopThread').innerHTML = '<option value="">Threads unavailable — refresh to retry</option>';
+          $('desktopNewModel').innerHTML = '<option value="">Models unavailable — refresh to retry</option>';
+          desktopNotice(err.message + '\nClick Refresh lists to retry.', true, true);
+        } finally {
+          if (d.launchSeq === seq) $('desktopModalRefresh').disabled = false;
+        }
+      }
+      function closeDesktopLauncher() {
+        $('desktopModalRoot').hidden = true;
+      }
+      $('desktopNew').onclick = () => openDesktopLauncher('new');
+      $('desktopImport').onclick = () => openDesktopLauncher('import');
+      $('desktopModalRefresh').onclick = () => openDesktopLauncher(state.desktop.mode || 'new', true);
+      $('desktopModalClose').onclick = closeDesktopLauncher;
+      $('desktopModalCancel').onclick = closeDesktopLauncher;
+      $('desktopModalRoot').onclick = (e) => {
+        if (e.target === $('desktopModalRoot')) closeDesktopLauncher();
+      };
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeDesktopLauncher();
+      });
+      $('desktopProject').onchange = desktopProjectChanged;
+      $('desktopNewModel').onchange = () => populateDesktopEfforts('desktopNewModel', 'desktopNewEffort');
+      $('desktopThread').onchange = () => {
+        const thread = state.desktop.threads.find((t) => (t.id ?? t.threadId) === $('desktopThread').value);
+        if (thread) $('desktopCwd').value = thread.cwd || '';
+      };
+      $('desktopSetExecutor').onclick = async () => {
+        const threadId = $('desktopThread').value;
+        if (!threadId) return desktopNotice('Choose a dedicated native thread first.', true, true);
+        if (!confirm('Set this native thread as the dedicated Relay executor context?')) return;
+        try {
+          await desktopApi('/codex-desktop/set-executor', { threadId });
+          desktopNotice('Relay executor context configured.', false, true);
+        } catch (err) {
+          desktopNotice(err.message, true, true);
+        }
+      };
+      $('desktopModalForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const d = state.desktop,
+          name = $('desktopSessionName').value.trim(),
+          cwd = $('desktopCwd').value.trim();
+        const importing = d.mode === 'import';
+        const project = $('desktopProject').value === '' ? null : d.projects[Number($('desktopProject').value)];
+        if (importing && !$('desktopThread').value)
+          return desktopNotice('Choose a native Desktop thread to import.', true, true);
+        if (!importing && !project)
+          return desktopNotice(
+            'Choose the exact saved local Desktop project. Save it in Desktop first if it is missing.',
+            true,
+            true,
+          );
+        const submit = $('desktopModalSubmit');
+        submit.disabled = true;
+        try {
+          await desktopApi(
+            importing ? '/codex-desktop/import' : '/session/start',
+            importing
+              ? { threadId: $('desktopThread').value, name, ...(cwd ? { cwd } : {}) }
+              : {
+                  name,
+                  engine: 'codex-desktop',
+                  cwd,
+                  desktopProjectId: project.id ?? project.projectId,
+                  model: $('desktopNewModel').value || undefined,
+                  effort: $('desktopNewEffort').value || undefined,
+                },
+          );
+          closeDesktopLauncher();
+          if (state.tab !== 'desktop') switchTab('desktop');
+          await refreshDesktopOverview();
+          state.selectedId = name;
+          renderDesktopList();
+          openDetail(name);
+        } catch (err) {
+          desktopNotice(err.message, true, true);
+        } finally {
+          submit.disabled = false;
+        }
+      };
 
       // ─── Workflow runs ────────────────────────────────────────────
       // Node states plus the evidence bundle: what the runtime itself checked,

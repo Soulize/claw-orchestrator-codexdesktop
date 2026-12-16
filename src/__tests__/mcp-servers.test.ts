@@ -114,6 +114,9 @@ describe('the engines that cannot take MCP servers per session', () => {
     expect(mcpServersUnsupported('grok', STDIO)).toMatch(/^mcpServers is not supported on grok: .*grok preset/);
     expect(mcpServersUnsupported('gemini', STDIO)).toMatch(/^mcpServers is not supported on gemini/);
     expect(mcpServersUnsupported('custom', STDIO)).toMatch(/^mcpServers is not supported on custom/);
+    expect(mcpServersUnsupported('codex-desktop', STDIO)).toMatch(
+      /^mcpServers is not supported on codex-desktop: .*no per-session MCP server injection/,
+    );
     expect(mcpServersUnsupported('a2a', STDIO)).toMatch(/^mcpServers is not supported on a2a: a remote A2A agent/);
   });
 
@@ -549,7 +552,7 @@ describe('the session manager', () => {
   });
 
   it('refuses the session before anything is created on an engine that cannot take them', async () => {
-    for (const engine of ['agy', 'grok', 'custom'] as const) {
+    for (const engine of ['agy', 'grok', 'custom', 'codex-desktop'] as const) {
       const err = await manager
         .startSession({ name: `x-${engine}`, cwd, engine, mcpServers: STDIO, customEngine: 'zcode' })
         .catch((e: Error) => e);

@@ -69,6 +69,7 @@ export { PersistentClaudeSession } from './persistent-session.js';
 export { BaseOneShotSession, type OneShotEngineConfig } from './base-oneshot-session.js';
 export { PersistentCodexSession } from './persistent-codex-session.js';
 export { PersistentCodexAppServerSession } from './persistent-codex-app-session.js';
+export { PersistentCodexDesktopSession } from './persistent-codex-desktop-session.js';
 export { PersistentGeminiSession } from './persistent-gemini-session.js';
 export { PersistentAgySession } from './persistent-agy-session.js';
 export { PersistentCursorSession } from './persistent-cursor-session.js';
@@ -1125,12 +1126,17 @@ const plugin = {
     registerTool({
       name: 'codex_resume',
       description:
-        'Resume a previously recorded Codex thread by UUID/name, or pick the most recent with last=true. Spawns `codex exec resume` with --json so the output is parsed into structured fields. Independent of session manager state — useful for cross-process continuity.',
+        'Resume a previously recorded Codex thread by UUID/name, or pick the most recent with last=true. Select codex (default) for `codex exec resume`, codex-app for the app-server, or codex-desktop for a Desktop-owned thread. Desktop uses its supported relay subset; it does not start a headless Codex process.',
       parameters: {
         type: 'object',
         properties: {
           session_id: { type: 'string', description: 'Codex thread UUID or name. Mutually exclusive with last.' },
           last: { type: 'boolean', description: 'Resume the most recent recorded Codex session.' },
+          engine: {
+            type: 'string',
+            enum: ['codex', 'codex-app', 'codex-desktop'],
+            description: 'Transport to resume through (default codex). Desktop keeps task execution in the app.',
+          },
           message: { type: 'string', description: 'Prompt to send after resuming.' },
           cwd: { type: 'string', description: 'Working directory to run codex in.' },
           model: { type: 'string', description: 'Override model (e.g. gpt-5.5).' },
@@ -1142,6 +1148,7 @@ const plugin = {
         return await getManager().codexResume({
           sessionId: args.session_id as string | undefined,
           last: args.last as boolean | undefined,
+          engine: args.engine as 'codex' | 'codex-app' | 'codex-desktop' | undefined,
           message: args.message as string,
           cwd: args.cwd as string | undefined,
           model: args.model as string | undefined,
@@ -1194,20 +1201,20 @@ const plugin = {
 
     // ─── Tools: codex_goal_* (codex-app thread/goal/* RPCs) ─────────────
     //
-    // Thin wrappers over the app-server's typed goal RPCs, scoped to sessions
-    // started with engine: "codex-app". Calls against any other engine surface
-    // a clear error rather than silently no-op'ing.
+    // Shared Codex goal tools use native app-server RPCs on codex-app. Desktop
+    // uses the separate Claw-managed fallback controller; native Desktop goals
+    // are read-only and are never overwritten by these operations.
 
     const GOAL_SHAPE =
-      'Returns { ok, goal } where goal is { objective, status: "active"|"paused"|"blocked"|"usageLimited"|"budgetLimited"|"complete", tokenBudget, tokensUsed, timeUsedSeconds, ... } or null.';
+      'On codex-app returns { ok, goal } where goal is { objective, status: "active"|"paused"|"blocked"|"usageLimited"|"budgetLimited"|"complete", tokenBudget, tokensUsed, timeUsedSeconds, ... } or null. Desktop returns the separate Claw-managed controller state and read-only native goal metadata.';
 
     registerTool({
       name: 'codex_goal_set',
-      description: `Set a long-horizon objective on a codex-app session (thread/goal/set). Codex then works turn after turn on its own until the goal leaves "active". Requires engine: "codex-app". ${GOAL_SHAPE}`,
+      description: `Set a long-horizon objective on a codex-app session (thread/goal/set). On codex-desktop, propose a separate Claw-managed fallback goal requiring confirmation with codex_desktop_goal; the native Desktop goal stays read-only. ${GOAL_SHAPE}`,
       parameters: {
         type: 'object',
         properties: {
-          name: { type: 'string', description: 'Session name (must be a codex-app session).' },
+          name: { type: 'string', description: 'Managed codex-app or codex-desktop session name.' },
           objective: {
             type: 'string',
             description: 'The objective text. Codex will pursue this across turns until achieved, paused, or cleared.',
@@ -1229,17 +1236,29 @@ const plugin = {
     });
 
     for (const [action, description] of [
-      ['get', 'Read the goal of a codex-app session from the app-server (thread/goal/get). Sends no turn.'],
-      ['pause', 'Pause goal pursuit on a codex-app session (thread/goal/set status "paused").'],
-      ['resume', 'Resume a paused or stopped goal on a codex-app session (thread/goal/set status "active").'],
-      ['clear', 'Remove the goal from a codex-app session (thread/goal/clear).'],
+      [
+        'get',
+        'Read the native codex-app goal, or the separate Claw-managed goal and read-only native goal on codex-desktop. Sends no turn.',
+      ],
+      [
+        'pause',
+        'Pause native codex-app goal pursuit, or the separate Claw-managed fallback controller on codex-desktop.',
+      ],
+      [
+        'resume',
+        'Resume a codex-app goal, or the separate Claw-managed fallback controller on codex-desktop; never modifies the native Desktop goal.',
+      ],
+      [
+        'clear',
+        'Remove a codex-app goal, or clear only the Claw-managed fallback goal on codex-desktop; the native Desktop goal remains unchanged.',
+      ],
     ] as const) {
       registerTool({
         name: `codex_goal_${action}`,
         description: `${description} Returns { ok, goal }, as codex_goal_set.`,
         parameters: {
           type: 'object',
-          properties: { name: { type: 'string', description: 'Session name (must be a codex-app session).' } },
+          properties: { name: { type: 'string', description: 'Managed codex-app or codex-desktop session name.' } },
           required: ['name'],
         },
         execute: async (_id, args) => {
@@ -1252,7 +1271,8 @@ const plugin = {
 
     registerTool({
       name: 'codex_interrupt',
-      description: 'Cancel the in-flight turn on a codex-app session (`turn/interrupt`).',
+      description:
+        'Cancel the in-flight codex-app turn (`turn/interrupt`). On codex-desktop this is observation-only: returns requiresDesktopUi and does not cancel the native task; interrupt it in Desktop.',
       parameters: {
         type: 'object',
         properties: { name: { type: 'string', description: 'Session name.' } },
@@ -1264,7 +1284,7 @@ const plugin = {
     registerTool({
       name: 'codex_steer',
       description:
-        'Add input to the in-flight turn on a codex-app session without restarting it (`turn/steer`). Falls back to a normal turn when idle.',
+        'Add input to an in-flight codex-app turn (`turn/steer`), or use a normal turn when idle. On codex-desktop, queues a follow-up message with steered:false; it is not native in-flight steering.',
       parameters: {
         type: 'object',
         properties: {
@@ -1278,7 +1298,8 @@ const plugin = {
 
     registerTool({
       name: 'codex_fork',
-      description: 'Branch a codex-app thread into a new one (`thread/fork`); returns the forked thread id.',
+      description:
+        'Branch a codex-app thread (`thread/fork`), or use the supported Desktop relay fork on codex-desktop; returns the forked thread id.',
       parameters: {
         type: 'object',
         properties: { name: { type: 'string', description: 'Session name.' } },
@@ -1290,7 +1311,7 @@ const plugin = {
     registerTool({
       name: 'codex_rollback',
       description:
-        'Drop the last N turns from a codex-app thread (`thread/turns/list` + `thread/revert`). Changes the conversation history only, not files.',
+        'Drop the last N turns from a codex-app thread (`thread/turns/list` + `thread/revert`). Changes conversation history only, not files. App-server only: codex-desktop has no supported rollback operation and is refused.',
       parameters: {
         type: 'object',
         properties: {
@@ -1304,7 +1325,8 @@ const plugin = {
 
     registerTool({
       name: 'codex_models',
-      description: 'List models available to a codex-app session (`model/list`), incl. supported reasoning efforts.',
+      description:
+        'List models and supported reasoning efforts for a codex-app session (`model/list`) or the installed codex-desktop catalog. Sends no model turn.',
       parameters: {
         type: 'object',
         properties: { name: { type: 'string', description: 'Session name.' } },
@@ -1315,7 +1337,8 @@ const plugin = {
 
     registerTool({
       name: 'codex_thread_list',
-      description: 'List Codex threads visible to a codex-app session (`thread/list`), with optional filters.',
+      description:
+        'List Codex threads through a codex-app session (`thread/list`) or the supported Desktop relay listing on codex-desktop, with optional filters.',
       parameters: {
         type: 'object',
         properties: {
@@ -1336,6 +1359,272 @@ const plugin = {
           cursor: args.cursor as string | undefined,
           limit: args.limit as number | undefined,
         }),
+    });
+
+    // ─── Codex Desktop tools (Desktop-owned threads; no headless process) ──
+
+    const DESKTOP_TARGET_SCHEMA = {
+      type: 'string',
+      description: 'Managed codex-desktop session name or an existing Desktop thread id.',
+    };
+
+    registerTool({
+      name: 'codex_desktop_status',
+      description:
+        'Read Codex Desktop relay availability, supported tools and executor-thread configuration. Does not submit a task, change configuration or start a headless Codex process.',
+      parameters: { type: 'object', properties: {} },
+      execute: async () => getManager().codexDesktopStatus(),
+    });
+
+    registerTool({
+      name: 'codex_desktop_projects',
+      description: 'List projects available in Codex Desktop through its relay. Sends no model turn.',
+      parameters: { type: 'object', properties: {} },
+      execute: async () => getManager().codexDesktopProjects(),
+    });
+
+    registerTool({
+      name: 'codex_desktop_threads',
+      description:
+        'List Codex Desktop threads with optional Desktop mode, source, host, archive and pagination filters. This is a read, not a request to resume a thread.',
+      parameters: {
+        type: 'object',
+        properties: {
+          mode: { type: 'string', description: 'Desktop thread-list mode supported by the installed app.' },
+          source: { type: 'string', description: 'Filter by the Desktop thread source.' },
+          hostId: { type: 'string', description: 'Filter to a Desktop host id.' },
+          archived: { type: 'boolean', description: 'Include archived threads.' },
+          cursor: { type: 'string', description: 'Pagination cursor from the previous response.' },
+          limit: { type: 'integer', minimum: 1, description: 'Maximum number of threads to return.' },
+        },
+      },
+      execute: async (_id, args) =>
+        getManager().codexDesktopThreads(args as Parameters<SessionManager['codexDesktopThreads']>[0]),
+    });
+
+    registerTool({
+      name: 'codex_desktop_models',
+      description:
+        'Read the Codex Desktop model catalog and supported reasoning efforts from the installed app and its local catalog. Does not submit a turn.',
+      parameters: { type: 'object', properties: {} },
+      execute: async () => getManager().codexDesktopModels(),
+    });
+
+    registerTool({
+      name: 'codex_desktop_import',
+      description:
+        'Import an existing Codex Desktop thread as a managed codex-desktop session without replaying its history or submitting a task.',
+      parameters: {
+        type: 'object',
+        properties: {
+          threadId: { type: 'string', description: 'Existing Codex Desktop thread id.' },
+          name: { type: 'string', description: 'Name for the managed session.' },
+          cwd: { type: 'string', description: 'Working directory for the managed session.' },
+        },
+        required: ['threadId'],
+      },
+      execute: async (_id, args) =>
+        getManager().codexDesktopImport(args as Parameters<SessionManager['codexDesktopImport']>[0]),
+    });
+
+    registerTool({
+      name: 'codex_desktop_read',
+      description:
+        'Read a Codex Desktop thread and its paginated turns/items, optionally including outputs. Does not resume execution or send a model turn.',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: DESKTOP_TARGET_SCHEMA,
+          cursor: { type: 'string', description: 'Turn pagination cursor.' },
+          itemCursor: { type: 'string', description: 'Item pagination cursor.' },
+          turnLimit: { type: 'integer', minimum: 1, description: 'Maximum turns to read.' },
+          itemLimit: { type: 'integer', minimum: 1, description: 'Maximum items to read.' },
+          includeOutputs: { type: 'boolean', description: 'Include native item outputs when available.' },
+        },
+        required: ['target'],
+      },
+      execute: async (_id, args) =>
+        getManager().codexDesktopRead(args as Parameters<SessionManager['codexDesktopRead']>[0]),
+    });
+
+    registerTool({
+      name: 'codex_desktop_rename',
+      description: 'Change the title of a Codex Desktop thread. Does not submit a model turn.',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: DESKTOP_TARGET_SCHEMA,
+          title: { type: 'string', minLength: 1, description: 'New thread title.' },
+        },
+        required: ['target', 'title'],
+      },
+      execute: async (_id, args) => getManager().codexDesktopRename(args.target as string, args.title as string),
+    });
+
+    registerTool({
+      name: 'codex_desktop_open',
+      description: 'Open a thread in the Codex Desktop UI. Changes the visible app selection, but sends no model turn.',
+      parameters: {
+        type: 'object',
+        properties: { target: DESKTOP_TARGET_SCHEMA },
+        required: ['target'],
+      },
+      execute: async (_id, args) => getManager().codexDesktopOpen(args.target as string),
+    });
+
+    registerTool({
+      name: 'codex_desktop_submit',
+      description:
+        'Submit a task to a managed codex-desktop session and return a durable delivery receipt without waiting for completion. Supply requestId for durable idempotency; without it, another call can submit another task. Explicit filePaths/imagePaths opt in to local path references in prompt text only, never native file attachments or native multimodal image input. Desktop owns execution and policy.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Managed codex-desktop session name.' },
+          message: { type: 'string', minLength: 1, description: 'Task text to submit.' },
+          requestId: { type: 'string', minLength: 1, description: 'Caller-provided durable idempotency key.' },
+          model: { type: 'string', description: 'Desktop model id for this submission.' },
+          effort: { type: 'string', enum: EFFORT_LEVELS, description: 'Reasoning effort for this submission.' },
+          plan: { type: 'boolean', description: 'Request a plan-first turn; not an enforced read-only sandbox.' },
+          filePaths: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Opt-in local file paths referenced in prompt text, not native file attachments.',
+          },
+          imagePaths: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Opt-in local image paths referenced in prompt text, not native multimodal image input.',
+          },
+          timeout: {
+            type: 'number',
+            minimum: 1,
+            description: 'Submission timeout in ms; does not cancel the native task.',
+          },
+        },
+        required: ['name', 'message'],
+      },
+      execute: async (_id, args) => {
+        const { name, message, ...options } = args;
+        return getManager().codexDesktopSubmit(
+          name as string,
+          message as string,
+          options as Parameters<SessionManager['codexDesktopSubmit']>[2],
+        );
+      },
+    });
+
+    registerTool({
+      name: 'codex_desktop_wait',
+      description:
+        'Observe a Codex Desktop delivery by deliveryId or managed session name until it settles or the wait times out. A timeout ends only this observer; it does not cancel the Desktop-owned task or resubmit it.',
+      parameters: {
+        type: 'object',
+        properties: {
+          deliveryId: { type: 'string', description: 'Durable delivery id returned by codex_desktop_submit.' },
+          name: { type: 'string', description: 'Managed codex-desktop session name, as an alternative to deliveryId.' },
+          timeout: { type: 'number', minimum: 1, description: 'Observer timeout in ms; native execution continues.' },
+        },
+        anyOf: [{ required: ['deliveryId'] }, { required: ['name'] }],
+      },
+      execute: async (_id, args) =>
+        getManager().codexDesktopWait(args as Parameters<SessionManager['codexDesktopWait']>[0]),
+    });
+
+    registerTool({
+      name: 'codex_desktop_respond',
+      description:
+        'Inspect a pending native approval/input response request and optionally open its thread in Desktop. The relay cannot approve, reject or answer native interactions: complete them in the Desktop UI; prompt text is never treated as approval.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Managed codex-desktop session name.' },
+          action: { type: 'string', enum: ['approve', 'reject', 'answer'], description: 'Requested response kind.' },
+          text: {
+            type: 'string',
+            description: 'Requested answer text; cannot substitute for a native Desktop response.',
+          },
+          openInDesktop: { type: 'boolean', description: 'Open the thread in Desktop so a person can respond.' },
+        },
+        required: ['name', 'action'],
+      },
+      execute: async (_id, args) => {
+        const { name, ...options } = args;
+        return getManager().codexDesktopRespond(
+          name as string,
+          options as Parameters<SessionManager['codexDesktopRespond']>[1],
+        );
+      },
+    });
+
+    registerTool({
+      name: 'codex_desktop_attachments',
+      description:
+        'List, create or remove Desktop native attachment records in the managed thread context using the installed relay tools. These records do not provide native multimodal prompt input; never substitute another thread context.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Managed codex-desktop session name.' },
+          action: { type: 'string', enum: ['list', 'create', 'remove'], description: 'Attachment record operation.' },
+          payload: {
+            type: 'object',
+            properties: {
+              attachment_type: { type: 'string', description: 'Native attachment record type.' },
+              path: { type: 'string', description: 'Local attachment record path, if supported by the operation.' },
+              url: { type: 'string', description: 'Attachment record URL, if supported by the operation.' },
+            },
+            description: 'Arguments for the native attachment record tool; scoped to this managed thread.',
+          },
+        },
+        required: ['name', 'action'],
+      },
+      execute: async (_id, args) =>
+        getManager().codexDesktopAttachments(
+          args.name as string,
+          args.action as Parameters<SessionManager['codexDesktopAttachments']>[1],
+          args.payload as Parameters<SessionManager['codexDesktopAttachments']>[2],
+        ),
+    });
+
+    registerTool({
+      name: 'codex_desktop_goal',
+      description:
+        'Manage a Claw-owned fallback goal for a managed codex-desktop session: propose with set/update, confirm explicitly, get, pause, resume or clear. This controller is separate from the native Desktop goal, which is read-only and is never silently overwritten.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Managed codex-desktop session name.' },
+          action: { type: 'string', enum: ['set', 'get', 'confirm', 'update', 'pause', 'resume', 'clear'] },
+          objective: { type: 'string', minLength: 1, description: 'Claw-managed objective for set/update.' },
+          tokenBudget: { type: 'number', minimum: 1, description: 'Optional budget for the Claw-managed controller.' },
+          requireConfirmation: {
+            type: 'boolean',
+            description: 'Require explicit confirmation before starting goal pursuit.',
+          },
+        },
+        required: ['name', 'action'],
+      },
+      execute: async (_id, args) => {
+        const { name, ...options } = args;
+        return getManager().codexDesktopGoal(
+          name as string,
+          options as Parameters<SessionManager['codexDesktopGoal']>[1],
+        );
+      },
+    });
+
+    registerTool({
+      name: 'codex_desktop_inspect',
+      description:
+        'Read Codex Desktop native thread state and locally available inspection metadata for a thread or workspace. Native goals remain read-only; inspection does not submit, steer or cancel a task.',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: DESKTOP_TARGET_SCHEMA,
+          cwd: { type: 'string', description: 'Workspace to inspect for locally available Desktop metadata.' },
+        },
+      },
+      execute: async (_id, args) =>
+        getManager().codexDesktopInspect(args as Parameters<SessionManager['codexDesktopInspect']>[0]),
     });
 
     // ─── Tool: claude_agents_list (Claude CLI 2.1.x, claude engine) ───────

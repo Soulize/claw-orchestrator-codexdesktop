@@ -1007,6 +1007,190 @@ async function callTool(tool: string, params: Record<string, unknown>): Promise<
 }
 
 program
+  .command('desktop <action> [target] [text]')
+  .description('Manage Codex Desktop sessions through the authenticated Claw server (no direct Desktop IPC)')
+  .option('--name <name>', 'Managed session name (or the name assigned on import)')
+  .option('--cwd <path>', 'Exact saved local Desktop project directory')
+  .option('--title <title>', 'Thread title for rename')
+  .option('--model <model>', 'Model for the next submitted message')
+  .option('--effort <level>', 'Reasoning effort for the next submitted message')
+  .option('--request-id <id>', 'Idempotency key for submit; reuse only for the same request')
+  .option('--timeout <ms>', 'Observer wait timeout in milliseconds; does not cancel the native task')
+  .option('--json', 'Print compact JSON')
+  .option('--plan', 'Request a plan in prompt text; not native Plan mode or enforced read-only access')
+  .option('--project-id <id>', 'Saved Desktop project id for project/thread browsing')
+  .option('--executor <thread-id>', 'Dedicated native Relay executor context thread id (set-executor)')
+  .option('--force', 'Recreate the dedicated Relay executor even if configured (bootstrap-executor)')
+  .option(
+    '--action <action>',
+    'Goal: set/get/confirm/update/pause/resume/clear; attachments: list/create/remove; respond: approve/reject/answer',
+  )
+  .option('--objective <text>', 'Claw-managed goal objective (set/update)')
+  .option('--token-budget <tokens>', 'Claw-managed goal token budget')
+  .option('--require-confirmation', 'Propose a Claw-managed goal before explicitly confirming it (default)', true)
+  .option('--no-require-confirmation', 'Start a Claw-managed goal immediately without a separate confirmation')
+  .option('--file <path...>', 'Prompt-only file references; not native attachments')
+  .option('--image <path...>', 'Prompt-only image path references; not native image inputs')
+  .option('--attachment-type <type>', 'Native attachment type (attachments create/remove)')
+  .option('--path <path>', 'Native attachment path')
+  .option('--url <url>', 'Native attachment URL')
+  .option('--open-in-desktop', 'Open the native Desktop UI when a response requires it')
+  .addHelpText(
+    'after',
+    `
+Actions: status, projects, threads, models, import, read, open, rename, submit,
+         wait, respond, attachments, goal, inspect, restore, set-executor, bootstrap-executor.
+
+Examples:
+  clawo desktop bootstrap-executor
+  clawo desktop projects
+  clawo desktop import <thread-id> --name work
+  clawo desktop submit work "Review these changes" --request-id review-1
+  clawo desktop wait <delivery-id> --timeout 60000
+  clawo desktop goal work --action set --objective "Finish the feature"
+  clawo desktop goal work --action confirm
+  clawo desktop open work
+
+Native approvals and interruption must be handled in Codex Desktop. A timed-out
+wait is observation only: never automatically resend an unconfirmed delivery.
+Model/effort changes apply to the next send. Native goals are read-only; goal
+controls above are explicitly Claw-managed.
+`,
+  )
+  .action(async (action: string, target: string | undefined, text: string | undefined, opts) => {
+    const allowed = new Set([
+      'status',
+      'projects',
+      'threads',
+      'models',
+      'import',
+      'read',
+      'open',
+      'rename',
+      'submit',
+      'wait',
+      'respond',
+      'attachments',
+      'goal',
+      'inspect',
+      'restore',
+      'set-executor',
+      'bootstrap-executor',
+    ]);
+    if (!allowed.has(action)) return fail(`Unknown Desktop action: ${action}`);
+    const name = opts.name ?? target;
+    const requireTarget = (): string | undefined => {
+      if (!name) {
+        fail(`${action} requires a target or --name`);
+        return undefined;
+      }
+      return String(name);
+    };
+    const positiveNumber = (value: string | undefined, label: string): number | undefined => {
+      if (value === undefined) return undefined;
+      const n = Number(value);
+      if (!Number.isFinite(n) || n <= 0) throw new Error(`${label} must be a positive number`);
+      return n;
+    };
+    let body: Record<string, unknown> = {};
+    try {
+      const timeout = positiveNumber(opts.timeout, '--timeout');
+      if (['status', 'projects', 'threads', 'models', 'read', 'inspect'].includes(action)) {
+        if (action === 'read' && !requireTarget()) return;
+        const query = new URLSearchParams();
+        if (name) query.set('target', String(name));
+        if (opts.cwd) query.set('cwd', opts.cwd);
+        if (opts.projectId) query.set('projectId', opts.projectId);
+        const suffix = query.size ? `?${query.toString()}` : '';
+        const result = await api(`/codex-desktop/${action}${suffix}`);
+        if (result.ok === false) return fail(result.error ?? result);
+        return console.log(JSON.stringify(result, null, opts.json ? 0 : 2));
+      }
+      if (action === 'import') {
+        if (!target) return fail('import requires a native Desktop thread id');
+        body = { threadId: target, ...(opts.name ? { name: opts.name } : {}), ...(opts.cwd ? { cwd: opts.cwd } : {}) };
+      } else if (action === 'wait') {
+        if (!target && !opts.name) return fail('wait requires a delivery id or --name');
+        body = {
+          ...(target ? { deliveryId: target } : {}),
+          ...(opts.name ? { name: opts.name } : {}),
+          ...(timeout ? { timeout } : {}),
+        };
+      } else if (action === 'restore') {
+        body = name ? { name } : {};
+      } else if (action === 'set-executor') {
+        const threadId = opts.executor ?? target;
+        if (!threadId) return fail('set-executor requires a native thread id as target or --executor');
+        body = { threadId };
+      } else if (action === 'bootstrap-executor') {
+        body = opts.force ? { force: true } : {};
+      } else {
+        if (!requireTarget()) return;
+        if (action === 'open' || action === 'rename') {
+          const title = opts.title ?? text;
+          if (action === 'rename' && !title) return fail('rename requires a title as text or --title');
+          body = { target: name, ...(title ? { title } : {}) };
+        } else if (action === 'submit') {
+          if (!text) return fail('submit requires message text');
+          body = {
+            name,
+            message: text,
+            ...(opts.model ? { model: opts.model } : {}),
+            ...(opts.effort ? { effort: opts.effort } : {}),
+            ...(opts.plan ? { plan: true } : {}),
+            ...(opts.requestId ? { requestId: opts.requestId } : {}),
+            ...(opts.file?.length ? { filePaths: opts.file } : {}),
+            ...(opts.image?.length ? { imagePaths: opts.image } : {}),
+          };
+        } else if (action === 'respond') {
+          const responseAction = opts.action ?? 'answer';
+          if (!['approve', 'reject', 'answer'].includes(responseAction))
+            return fail('respond --action must be approve, reject or answer');
+          body = {
+            name,
+            action: responseAction,
+            ...(text ? { text } : {}),
+            ...(opts.openInDesktop ? { openInDesktop: true } : {}),
+          };
+        } else if (action === 'attachments') {
+          const attachmentAction = opts.action ?? 'list';
+          if (!['list', 'create', 'remove'].includes(attachmentAction))
+            return fail('attachments --action must be list, create or remove');
+          body = {
+            name,
+            action: attachmentAction,
+            ...(opts.attachmentType ? { attachment_type: opts.attachmentType } : {}),
+            ...(opts.path ? { path: opts.path } : {}),
+            ...(opts.url ? { url: opts.url } : {}),
+          };
+        } else if (action === 'goal') {
+          const goalAction = opts.action ?? 'get';
+          if (!['set', 'get', 'confirm', 'update', 'pause', 'resume', 'clear'].includes(goalAction))
+            return fail('Invalid goal --action');
+          const objective = opts.objective ?? text;
+          if (['set', 'update'].includes(goalAction) && !objective)
+            return fail('goal set/update requires --objective or text');
+          const tokenBudget = positiveNumber(opts.tokenBudget, '--token-budget');
+          body = {
+            name,
+            action: goalAction,
+            ...(objective ? { objective } : {}),
+            ...(tokenBudget ? { tokenBudget } : {}),
+            ...(['set', 'update'].includes(goalAction)
+              ? { requireConfirmation: opts.requireConfirmation !== false }
+              : {}),
+          };
+        }
+      }
+      const result = await api(`/codex-desktop/${action}`, 'POST', body);
+      if (result.ok === false) return fail(result.error ?? result);
+      console.log(JSON.stringify(result, null, opts.json ? 0 : 2));
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
+  });
+
+program
   .command('session-command <name> [command] [args...]')
   .description(
     "List a session's engine commands (no command), or run one: slash commands, skills, custom commands, engine RPCs",

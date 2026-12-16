@@ -82,8 +82,9 @@ export type WorkspaceConfig = Partial<
  * engine's plan mode where `permissionMode: 'plan'` reaches one — Claude Code,
  * Antigravity, Grok, Cursor, an ACP agent (whose write requests are refused), a
  * custom engine whose config maps `plan` to its CLI's permission flag
- * (`customPlanMode`). Codex, codex-app and OpenCode take no permission mode, so
- * there `plan` leaves the session writing. A plan send is read-only where it
+ * (`customPlanMode`). Codex, codex-app, codex-desktop and OpenCode take no permission
+ * mode, so there `plan` leaves the session writing. Desktop's plan prompt is not
+ * an enforced read-only boundary. A plan send is read-only where it
  * runs in that mode: Claude Code, Grok, Cursor.
  */
 export function turnWritesWorkspace(config: WorkspaceConfig, turn: { plan?: boolean } = {}): boolean {

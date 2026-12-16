@@ -74,12 +74,90 @@ clawo acp
 
 Run as an Agent Client Protocol agent over stdio (same as the `clawo-acp` binary). See [acp.md](./acp.md).
 
+## Native Codex Desktop
+
+`codex-desktop` connects to the running Windows Microsoft Store Codex app through its native
+`codex-app-tools` pipe. It is not `codex-app`: tasks/turns never execute through an independent app-server.
+No bridge installation or account pairing is required. A dedicated executor is reused from explicit
+configuration, or initialized automatically on the first native `tools/call` after native connection is
+verified; discovery/reconnect must never borrow an unrelated user conversation. `connect`, `listTools` and
+status never spawn bootstrap.
+
+```powershell
+clawo desktop status   # does not initialize the executor
+clawo session-start native --codex-desktop -d C:\work\repo --desktop-title "Clawo task" --desktop-open
+clawo session-send native "Fix the failing tests"
+# Optional manual initialization, or select an existing dedicated executor:
+clawo desktop bootstrap-executor
+clawo desktop set-executor <threadId>
+```
+
+The executor can be configured through `CLAWO_CODEX_DESKTOP_EXECUTOR_THREAD` / `CODEX_RELAY_ID`,
+`~/.claw-orchestrator/codex-desktop-relay.json`, or existing `~/.codex/native-relay.json`. Missing configuration
+normally triggers a narrow one-time bootstrap: resolve the Store app's bundled `resources/codex.exe` when
+available (no CLI installation needed), start its own short-lived stdio app-server, create/name an **empty**
+internal executor with `approvalPolicy: 'never'` and `sandbox: 'read-only'`, unsubscribe and close unconditionally.
+No task/turn execution, `config.toml`/requirements/account/permission repairs or policy changes occur there.
+
+Disable automatic initialization with `CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1` or
+`CLAWO_CODEX_DESKTOP_AUTO_BOOTSTRAP=0`; no executor then gives `RELAY_THREAD_UNCONFIGURED`. To initialize now,
+use `clawo desktop bootstrap-executor [--force]`, authenticated `POST /codex-desktop/bootstrap-executor`, or
+Dashboard **Initialize Relay executor**. `--force` recreates an executor but does not override explicit executor
+environment precedence. `set-executor` remains the manual selection option. A bootstrap failure is reported;
+no unrelated thread is substituted.
+
+Pipe discovery/connect/reconnect and optional normal app activation need no manual relay script. A saved
+native project must exactly match the session `cwd`; only explicit `--desktop-projectless` permits projectless
+creation. The bootstrap thread's read-only sandbox does not make native task sessions enforce read-only.
+
+| Session flag | `session_start` field | Meaning |
+| --- | --- | --- |
+| `--codex-desktop` | `engine: 'codex-desktop'` | Select the native app engine. |
+| `--desktop-project-id <id>` | `desktopProjectId` | Select a saved project; exact `cwd` matching still applies. |
+| `--desktop-title <title>` | `desktopThreadTitle` | Title for a new native thread. |
+| `--desktop-open` | `desktopOpenInApp` | Open/navigate to the native thread in the app. |
+| `--desktop-projectless` | `desktopProjectless` | Explicit projectless creation. |
+| `--desktop-dir-name <name>` | `desktopDirectoryName` | Native directory/worktree display name when applicable. |
+
+The dedicated command family is `clawo desktop <action> [target] [text]`:
+
+```powershell
+clawo desktop projects
+clawo desktop import <threadId> --name work
+clawo desktop read work
+clawo desktop rename work --title "Review task"
+clawo desktop submit work "Review these changes" --request-id review-1
+clawo desktop wait <deliveryId> --timeout 60000
+clawo desktop goal work --action set --objective "Fix the failing tests"
+clawo desktop goal work --action confirm
+clawo desktop open work
+clawo desktop restore
+```
+
+Actions are `status`, `projects`, `threads`, `models`, `import`, `read`, `rename`, `open`, `submit`, `wait`,
+`respond`, `attachments`, `goal`, `inspect`, `restore`, `bootstrap-executor` and `set-executor`. Bootstrap accepts
+`--force` to create a fresh executor without overriding explicit executor environment precedence. It is a CLI/
+HTTP setup action, not a new MCP tool; all 14 Desktop tools are unchanged; this fork has 103 total tools (89 upstream + 14 Desktop). Submission supports `--model`,
+`--effort`, `--plan` (prompt-only), `--request-id`, `--timeout` (ms), `--file` and `--image` (prompt-only paths).
+Goal `--action` is `set|get|confirm|update|pause|resume|clear`, with `--objective`, `--token-budget` and default
+`--require-confirmation`; only explicit `--no-require-confirmation` starts a proposal immediately. Attachment
+`--action` is `list|create|remove`, with `--attachment-type`, `--path` and `--url`. Response `--action` is
+`approve|reject|answer`, with `--open-in-desktop` to let a person complete a native interaction; it cannot send
+native approval/input responses. `--json` prints compact JSON.
+
+`clawo tool codex_desktop_<action> '<json>'` exposes the same 14 Desktop tools as MCP: status, projects,
+threads, models, import, read, rename, open, submit, wait, respond, attachments, goal and inspect. The
+[tools reference](./tools.md#codex-desktop-14) distinguishes accepted delivery from completed work and native
+operations from fallbacks. `filePaths` / `imagePaths` on submit are `prompt-file-reference`, not native images.
+Native interrupt, approvals responses, mid-turn steering, rollback and goal mutation are not exposed; `respond`
+does not claim approval support. Desktop goals are clawo-managed; the native goal snapshot is read-only.
+
 ## Session Management
 
 ### session-start
 
 ```bash
-clawo session-start [name] [--claude | --codex | --codex-app | --agy | --grok | --cursor | --opencode | --acp <preset> | --a2a <preset|url> | --custom <preset> | -e <engine>] [options]
+clawo session-start [name] [--claude | --codex | --codex-app | --codex-desktop | --agy | --grok | --cursor | --opencode | --acp <preset> | --a2a <preset|url> | --custom <preset> | -e <engine>] [options]
 ```
 
 `name` defaults to `session-<timestamp>`. Starting a name that is already live returns that session unchanged; a name in the resume registry resumes its conversation (see [sessions.md](./sessions.md#session-persistence)).
@@ -537,7 +615,7 @@ clawo goal "<objective>" | --objective-file <file>
 | Option             | Default                | Notes                                                                                                                                                                                         |
 | ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--objective-file` | —                      | Read the objective from a file instead of the argument. A goal accepts at most 4,000 characters                                                                                               |
-| `-e, --engine`     | the default engine     | Who runs the goal: `claude`, `codex` (a `codex-app` thread), `agy`, `grok`, `cursor`, `opencode`, `acp` (with `--acp-agent`) or `a2a` (with `--a2a-agent`), or the shorthand of the same name |
+| `-e, --engine`     | the default engine     | Who runs the goal: `claude`, `codex` (a `codex-app` thread), `codex-desktop` (clawo-managed loop), `agy`, `grok`, `cursor`, `opencode`, `acp` (with `--acp-agent`) or `a2a` (with `--a2a-agent`), or the shorthand of the same name |
 | `-c, --check`      | —                      | A command check, repeatable, run after the goal. Split on whitespace; quote-needing commands go in `--contract`                                                                               |
 | `--contract`       | —                      | A contract JSON file; `--check` entries are appended to it                                                                                                                                    |
 | `--check-timeout`  | 10                     | Minutes for each `--check` (at least 1). The verifier's node timeout is sized from the checks                                                                                                 |

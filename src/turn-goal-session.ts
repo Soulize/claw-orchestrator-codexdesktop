@@ -44,6 +44,7 @@ import type { EngineType } from './types.js';
 
 /** Engines whose goals this adapter runs: one turn per send, and no goal loop of their own. */
 export const TURN_GOAL_ENGINES: ReadonlySet<EngineType> = new Set<EngineType>([
+  'codex-desktop',
   'agy',
   'grok',
   'opencode',
