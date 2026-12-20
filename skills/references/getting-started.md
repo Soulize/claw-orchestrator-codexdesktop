@@ -2,6 +2,12 @@
 
 ## Installation
 
+> [!IMPORTANT]
+> This checkout is the native Codex Desktop fork of upstream 8.13.0. The npm command below installs upstream,
+> not this fork's Desktop integration. For `codex-desktop`, follow the
+> [source build instructions](../../README.md#source-build-this-fork) and use that checkout's built CLI/MCP
+> entry points. This fork has 103 canonical tools: 89 upstream tools plus 14 in `@codex-desktop`.
+
 ### Standalone CLI
 
 ```bash
@@ -26,7 +32,7 @@ HTTP clients of that server: they read its address from `CLAWO_API_URL` (default
 `http://127.0.0.1:18796`) and its token as described under
 [Embedded Server Authentication](#embedded-server-authentication), and a request that fails or
 cannot reach the server exits with status 1. `session-start` takes every session option as a flag
-on every engine, and picks the engine with a shorthand (`--claude`, `--codex`, `--codex-app`,
+on every engine, and picks the engine with a shorthand (`--claude`, `--codex`, `--codex-app`, `--codex-desktop`,
 `--agy`, `--grok`, `--cursor`, `--opencode`, `--acp <id>`, `--custom <id>`) or `-e <engine>`; with neither it
 runs the default from `clawo config` (`claude` until set);
 `session-send --message-file <file>` sends a long message, and `--json` on `session-send` and
@@ -35,6 +41,52 @@ runs the default from `clawo config` (`claude` until set);
 `clawo serve` does not read the OpenClaw plugin configuration below; it allows 32 concurrent
 sessions and reaps idle ones after 60 minutes (`OPENCLAW_SERVE_MAX_SESSIONS`,
 `OPENCLAW_SERVE_TTL_MINUTES`).
+
+### Native Codex Desktop (Windows)
+
+For `engine: 'codex-desktop'`, install and sign into the Windows Microsoft Store Codex application. Tasks run
+through its public-reference native `codex-app-tools` pipe, **never** a separate app-server. No bridge
+installation or account pairing is needed. The native tools use a dedicated executor, not an unrelated user
+conversation. Existing explicit executor configuration is reused; if absent, automatic initialization is on by
+default for the first native `tools/call`, only after the native pipe connection has been verified:
+
+```powershell
+clawo serve
+# In another terminal, with Codex Desktop open and signed in:
+clawo desktop status   # does not initialize an executor
+clawo session-start native --codex-desktop -d C:\work\repo --desktop-title "Clawo task" --desktop-open
+clawo session-send native "Fix the failing tests"
+```
+
+The narrow one-time bootstrap resolves the Store app's bundled `resources/codex.exe` where available, so no
+separate Codex CLI install is needed then. It starts its own short-lived stdio app-server, creates and names an
+**empty internal executor** with `approvalPolicy: 'never'` and `sandbox: 'read-only'`, unsubscribes and closes
+unconditionally. It runs no task or turn and makes no `config.toml`, requirements, account or permission
+repairs. `connect`, `listTools` and status never spawn it. Native task execution stays in the Desktop app.
+
+For explicit initialization use `clawo desktop bootstrap-executor` or Dashboard **Initialize Relay executor**;
+`POST /codex-desktop/bootstrap-executor` is the authenticated HTTP equivalent. `--force` recreates the executor
+but does not override an explicit executor environment variable. You can still select a dedicated thread with
+`clawo desktop set-executor <threadId>`. Supported configuration sources remain
+`CLAWO_CODEX_DESKTOP_EXECUTOR_THREAD` / `CODEX_RELAY_ID`,
+`~/.claw-orchestrator/codex-desktop-relay.json`, or existing `~/.codex/native-relay.json`.
+
+Disable automatic initialization with `CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1` or
+`CLAWO_CODEX_DESKTOP_AUTO_BOOTSTRAP=0`. Without an executor in that mode, the engine returns
+`RELAY_THREAD_UNCONFIGURED`; a failed bootstrap is reported rather than treated as successful setup. Pipe
+discovery/connect/reconnect and optional normal app activation remain automatic, with no manual relay script.
+
+A native saved project's path must exactly match `cwd`, including when using `--desktop-project-id <id>`.
+Projectless creation is deliberately opt-in with `--desktop-projectless`. Other options are
+`--desktop-title` (`desktopThreadTitle`), `--desktop-open` (`desktopOpenInApp`) and `--desktop-dir-name`
+(`desktopDirectoryName`). The Dashboard's Desktop tab can browse/import native threads; normal MCP, CLI and
+Dashboard use the same authenticated control server and restore persisted thread associations.
+
+This surface supports native text/thread/project/model/effort/quota/PR-attachment operations, but not native
+images, interrupt, approval responses, steering, rollback or goal mutation. Prompt file/image paths are text
+`prompt-file-reference` values, not native image attachments. Plan/JSON/compact have clawo fallbacks;
+aside/enforced read-only do not. Desktop goals are clawo-managed and native goal state is read-only. See the
+[capability matrix](./multi-engine.md#desktop-capability-boundary) before using it for an unattended task.
 
 ### As OpenClaw Plugin
 
@@ -71,9 +123,10 @@ await manager.stopSession('backend-fix');
 ## Requirements
 
 - **Node.js >= 22**
-- **Claude Code CLI >= 2.1.259** — `npm install -g @anthropic-ai/claude-code`. A session with no permission-prompt tool passes `--permission-prompts none`, which 2.1.259 added
+- **Claude Code CLI >= 2.1.259** — optional for the `claude` engine: `npm install -g @anthropic-ai/claude-code`. A session with no permission-prompt tool passes `--permission-prompts none`, which 2.1.259 added
 - **OpenClaw >= 2026.3.0** — for plugin mode (optional)
 - **OpenAI Codex CLI** — `npm install -g @openai/codex` (optional). The `codex` engine needs >= 0.119 for `codex exec resume`, which every send after the first uses. The `codex-app` engine and its goal RPCs are tested with 0.164.0
+- **Codex Desktop** — optional for `codex-desktop`: running Windows Microsoft Store Codex app, app login, a reused or bootstrapped dedicated executor, and an exact saved native project/cwd match (or explicit projectless opt-in). No separate Codex CLI install is needed when the Store app's bundled `resources/codex.exe` is available for one-time executor initialization; tasks never run through that short-lived bootstrap app-server. No bridge installation or account pairing is required
 - **Antigravity CLI** — `curl -fsSL https://antigravity.google/cli/install.sh | bash` (optional, for the `agy` engine — Google's successor to the sunset Gemini CLI)
 - **Grok Build CLI** — see `x.ai/cli` (optional, for the `grok` engine)
 - **Cursor Agent CLI** — `curl https://cursor.com/install -fsS | bash` (optional, for the `cursor` engine)
@@ -87,7 +140,8 @@ Tested versions of each engine are in the [README](../../README.md#engine-compat
 Each engine requires its own authentication before use:
 
 - **Claude Code** — run `claude /login` or set `ANTHROPIC_API_KEY`
-- **Codex** — run `codex login` or set `OPENAI_API_KEY`
+- **Codex CLI / app-server** — run `codex login` or set `OPENAI_API_KEY`
+- **Codex Desktop** — sign into the native Windows app; use that app's account. Executor selection is separate local configuration, not account pairing
 - **Antigravity** — run `agy` once and complete the Google OAuth login
 - **Grok** — run `grok` once and sign in (grok.com account or `XAI_API_KEY`)
 - **Cursor** — `cursor-agent login` (Cursor account or `CURSOR_API_KEY`)
@@ -222,7 +276,7 @@ In plugin mode, in `~/.openclaw/openclaw.json`:
 - [Verification](./verification.md) — acceptance contracts the runtime checks itself
 - [Observability](./observability.md) — the run ledger and spend caps
 - [Dashboard](./dashboard.md) — the browser UI served at `/dashboard`
-- [Tools Reference](./tools.md) — complete tool API reference (89 tools)
+- [Tools Reference](./tools.md) — complete tool API reference (103 tools)
 - [CLI Reference](./cli.md) — command-line interface
 - [MCP Server](./mcp.md) — expose the tools to any MCP host
 - [ACP Agent](./acp.md) — run the orchestrator as an Agent Client Protocol agent

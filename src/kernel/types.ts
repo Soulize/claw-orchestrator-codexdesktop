@@ -398,6 +398,7 @@ export const GOAL_ENGINES = [
   'claude',
   'codex',
   'codex-app',
+  'codex-desktop',
   'agy',
   'grok',
   'opencode',

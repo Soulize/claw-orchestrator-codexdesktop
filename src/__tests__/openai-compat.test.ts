@@ -939,6 +939,12 @@ describe('nativeThreadIsLive', () => {
     expect(nativeThreadIsLive('codex-app', { codexThreadId: 'thread_abc' })).toBe(true);
   });
 
+  it('requires a captured Desktop thread id rather than another engine conversation', () => {
+    expect(nativeThreadIsLive('codex-desktop', {})).toBe(false);
+    expect(nativeThreadIsLive('codex-desktop', { codexThreadId: 'desktop-thread' })).toBe(true);
+    expect(nativeThreadIsLive('codex-desktop', { agyConversationId: 'conv_abc' })).toBe(false);
+  });
+
   it('requires a harvested conversation id for agy', () => {
     expect(nativeThreadIsLive('agy', {})).toBe(false);
     expect(nativeThreadIsLive('agy', { agyConversationId: 'conv_abc' })).toBe(true);

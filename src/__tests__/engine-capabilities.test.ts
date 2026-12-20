@@ -209,6 +209,21 @@ describe('engine_capabilities', () => {
     });
   });
 
+  it('describes Desktop without claiming CLI-only or unverified capabilities', () => {
+    expect(of('codex-desktop')).toMatchObject({
+      conversation: true,
+      quota: true,
+      plan: 'fallback',
+      images: false,
+      nativeGoal: false,
+      midTurnSteering: false,
+      resume: true,
+      mcpServers: [],
+    });
+    expect(of('codex-desktop').version).toBeUndefined();
+    expect(of('codex-desktop').readOnly).toBeUndefined();
+  });
+
   it('fills in where Antigravity, Cursor and an ACP agent have no way', () => {
     expect(of('agy')).toMatchObject({
       version: '1.5.19',

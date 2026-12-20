@@ -28,9 +28,25 @@
 [Agent Client Protocol](https://agentclientprotocol.com) agent and any remote [A2A](https://a2a-protocol.org) agent
 as persistent sessions behind one API. Agents on different engines work together inside one task: an agent hands
 work to other engines itself, one model plans while another engine does the work, and a session goes on on another
-engine when one hits its usage limit. Everything runs headless, from one command to the end. A run counts as done
+engine when one hits its usage limit. CLI engines run headless; `codex-desktop` connects to the running native
+Windows Codex app. A run counts as done
 only when checks the agent did not write pass, and every turn on every engine is recorded with its model, tokens,
 cost and the CLI version it ran on.
+
+## This fork: native Codex Desktop
+
+This is the **Codex Desktop-enabled fork** at
+[Soulize/claw-orchestrator-codexdesktop](https://github.com/Soulize/claw-orchestrator-codexdesktop), based on
+[Enderfga/claw-orchestrator](https://github.com/Enderfga/claw-orchestrator) **8.13.0**. Upstream provides the
+multi-engine runtime, messaging, modes, workflows and integrations described below; this fork adds the
+`codex-desktop` engine, the Dashboard Desktop tab and 14 native Desktop tools (**103 canonical tools = 89
+upstream + 14 Desktop**).
+
+> [!IMPORTANT]
+> The npm badge and `@enderfga/claw-orchestrator` npm package above identify **upstream**, not a published
+> Desktop-fork release. Installing that package or running upstream's `install.sh` does not install this fork's
+> Desktop integration. Build this checkout using [Source build](#source-build-this-fork), and use its built CLI
+> and MCP entry points. No claim is made that a Desktop-fork npm release exists.
 
 ## News
 
@@ -44,6 +60,12 @@ cost and the CLI version it ran on.
 
 ## Highlights
 
+- 🪟 **Native Codex Desktop**: `--codex-desktop` works with threads in the running Windows Microsoft Store app,
+  through its native `codex-app-tools` pipe, with no bridge installation, account pairing or app-server task execution.
+  A missing dedicated executor is initialized automatically after native connection, using a short-lived app-server
+  only to create an empty read-only executor; manual selection remains available. Saved projects must exactly
+  match the working directory. Browse/import threads and monitor native app activity from the Dashboard
+  Desktop tab or 14 Desktop tools ([setup and limits](./skills/references/multi-engine.md#native-codex-desktop-engine-codex-desktop)).
 - 💬 **One forum for every agent**: clawo sessions of any process, Claude Code, Codex, Antigravity and Grok running in
   tmux panes, and remote agents send each other messages; each is handed over mid-turn or when the agent is idle, never
   typed over a person, and the answer comes back (`clawo msg`, `msg_send`, `clawo hooks install`).
@@ -63,7 +85,8 @@ cost and the CLI version it ran on.
   (`executor`); a session or goal refused at a usage limit goes on on the next engine with its conversation
   (`fallbackEngines`), and `session_handoff` moves one on request ([guide](./skills/references/sessions.md#delegation)).
 - 🔀 **Every engine, the same way**: one set of CLI flags (`--codex`, `--agy`, …, and a default engine set once with
-  `clawo config`); structured output, compaction, side questions and plan mode on every engine, done by clawo where
+  `clawo config`); structured output, compaction and plan fallbacks where supported, plus side questions on engines
+  that can isolate them (`codex-desktop` does not); done by clawo where
   an engine has none (`clawo capabilities` says which); MCP servers given for one session, never written into the
   user's MCP config; and each engine's own commands, skills and goal loop
   ([guide](./skills/references/multi-engine.md)).
@@ -91,12 +114,43 @@ the agents cannot edit. They can be used together.
 
 ## Quick Start
 
-Requires Node 22+ and at least one engine CLI installed and logged in (`claude`, `codex`, `agy`, `grok` or `opencode`).
+Requires Node 22+ and an installed/authenticated engine CLI (`claude`, `codex`, `agy`, `grok` or `opencode`),
+or the Windows Microsoft Store Codex app (a dedicated Desktop executor is reused or initialized on first use).
 
-```bash
-npm install -g @enderfga/claw-orchestrator
-clawo serve &    # local runtime + dashboard on 127.0.0.1:18796
+### Source build (this fork)
+
+```powershell
+git clone https://github.com/Soulize/claw-orchestrator-codexdesktop.git
+cd claw-orchestrator-codexdesktop
+npm ci
+npm run build
+npm link                 # exposes this checkout's clawo / clawo-mcp / clawo-acp
+clawo serve              # keep running; use a second terminal for commands below
 ```
+
+`npm link` intentionally makes this local checkout the source of the command names; it is not installation of
+an upstream npm release. Without linking, run `node ./dist/bin/cli.js serve` from this checkout and replace
+`clawo` in the examples with `node ./dist/bin/cli.js`. In an MCP host, point directly to the built fork to avoid
+resolving a different globally installed command:
+
+```json
+{
+  "mcpServers": {
+    "clawo-desktop": {
+      "command": "node",
+      "args": ["C:/path/to/claw-orchestrator-codexdesktop/dist/bin/mcp-server.js"],
+      "env": { "CLAWO_MCP_TOOLS": "@core,@codex-desktop" }
+    }
+  }
+}
+```
+
+Use an absolute path to your checkout. The filter includes the 14 `@codex-desktop` tools plus core session
+controls; add `@modes` or `@messaging` when needed, or `@all` for all 103 tools. Normal MCP, CLI and Dashboard
+share the authenticated control-server manager. See [MCP toolsets](./skills/references/mcp.md#tool-filtering).
+
+For upstream **without this Desktop addition**, the original distribution remains
+`npm install -g @enderfga/claw-orchestrator`; see the [upstream repository](https://github.com/Enderfga/claw-orchestrator).
 
 ```bash
 clawo solve "The test fails. Fix price.js." --codex \
@@ -124,7 +178,37 @@ including running commands as the server's user, so keep it private; see
 - 🧪 **Acceptance contracts and evidence bundles** ([guide](./skills/references/verification.md))
 - 🔁 **Workflows, resume and the goal node** ([guide](./skills/references/workflow.md))
 - 🖥️ **Every CLI command** ([guide](./skills/references/cli.md))
-- 🧰 **All 89 tools** ([guide](./skills/references/tools.md))
+- 🧰 **All 103 tools** ([guide](./skills/references/tools.md))
+
+### With the native Codex Desktop app (Windows)
+
+Open Codex and sign in. Pipe discovery/connect/reconnect is automatic; an existing dedicated executor is reused,
+or the first native tool call initializes one after native connection is verified:
+
+```powershell
+clawo desktop status   # observational: does not initialize an executor
+clawo session-start native --codex-desktop -d C:\work\project --desktop-title "Clawo task" --desktop-open
+clawo session-send native "Fix the failing tests"
+# Optional explicit initialization, or select your own dedicated executor:
+clawo desktop bootstrap-executor
+clawo desktop set-executor <threadId>
+```
+
+Bootstrap is a one-time exception: the Store app's bundled `resources/codex.exe`, when available, runs a
+short-lived app-server only to create/name an empty read-only internal executor, then unsubscribes and closes.
+It never executes the task or a turn, installs a bridge, pairs an account or repairs `config.toml`, requirements,
+accounts or permissions; only executor relay configuration is recorded.
+`connect`, `listTools` and status never spawn it. Disable automatic initialization with
+`CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1` or `CLAWO_CODEX_DESKTOP_AUTO_BOOTSTRAP=0`; a missing executor then gives
+`RELAY_THREAD_UNCONFIGURED`. `bootstrap-executor --force` recreates one but does not override explicit executor
+environment settings. The Dashboard offers **Initialize Relay executor** too.
+
+The app must have a saved project with an exact `cwd` match; projectless creation is opt-in with
+`--desktop-projectless`. A bootstrap failure is not silent setup success. Native images, interrupt, mid-turn steer, approvals responses,
+rollback and native goal mutation are not exposed; plan/JSON/compaction use clawo fallbacks and Desktop goals are
+clawo-managed. Aside, enforced read-only task sessions and per-session MCP injection/reload are unsupported.
+Explicit prompt `filePaths` / `imagePaths` are labelled `prompt-file-reference`, not native image inputs; native
+usage missing from the monitor is unknown, not measured zero. See the [capability matrix](./skills/references/multi-engine.md#desktop-capability-boundary).
 
 ## Ways to run
 
@@ -136,7 +220,7 @@ including running commands as the server's user, so keep it private; see
 | **OpenAI-compatible endpoint** | Any OpenAI SDK client or webchat, without changing call sites                            | `POST /v1/chat/completions` ([`openai-compat.md`](./skills/references/openai-compat.md))             |
 | **A2A agent**                  | Any A2A 1.0 client or agent                                                              | `clawo serve`, Agent Card at `/.well-known/agent-card.json` ([`a2a.md`](./skills/references/a2a.md)) |
 | **TypeScript SDK**             | Embedding the runtime in your own service                                                | `import { SessionManager } from '@enderfga/claw-orchestrator'` (below)                               |
-| **OpenClaw plugin**            | Every OpenClaw agent gets all 89 tools                                                   | `curl -fsSL https://raw.githubusercontent.com/Enderfga/claw-orchestrator/main/install.sh \| bash`    |
+| **OpenClaw plugin** | Expose this built fork's 103 tools to OpenClaw | Use the built local checkout in your plugin configuration; upstream `install.sh` installs upstream, not this fork ([source build](#source-build-this-fork)). |
 
 ```ts
 import { SessionManager } from '@enderfga/claw-orchestrator';
@@ -156,6 +240,7 @@ engine, so one dropdown switches between Claude, Codex, Antigravity and Grok mod
 | ----------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Claude Code | `claude`       | 2.1.353                                                                                                                                                                    |
 | Codex       | `codex`        | 0.179.0                                                                                                                                                                    |
+| Codex Desktop | Windows Microsoft Store app | Native `codex-app-tools` pipe; dedicated executor required (not `codex-app`) |
 | Antigravity | `agy`          | 1.6.1                                                                                                                                                                      |
 | Grok Build  | `grok`         | 1.0.104, 2.0.25 (the unified build)                                                                                                                                        |
 | Cursor      | `cursor-agent` | 2026.12.15, and the unified Grok CLI 2.0.25 under that name                                                                                                                |
@@ -192,8 +277,9 @@ orchestrator does not edit its own code unattended.
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | **Persistent sessions**      | Long-lived agents kept alive across requests, with context, tool, model and worktree control.                                                                                                                                                                                                                                                                                                     | [`sessions.md`](./skills/references/sessions.md)                                             |
 | **Multi-engine runtime**     | One interface and one set of CLI flags over the engines above, any ACP agent, and custom CLIs; a configurable default engine.                                                                                                                                                                                                                                                                     | [`multi-engine.md`](./skills/references/multi-engine.md)                                     |
+| **Native Codex Desktop** | Native Windows Codex text threads/projects, import, model/effort/quota and rollout monitoring through a dedicated executor; one-time read-only executor bootstrap only, never app-server task execution. | [`multi-engine.md`](./skills/references/multi-engine.md#native-codex-desktop-engine-codex-desktop) |
 | **Session handoff**          | Moves a live conversation to another engine or model in the same workspace; the old session keeps running.                                                                                                                                                                                                                                                                                        | [`sessions.md`](./skills/references/sessions.md)                                             |
-| **Engine features**          | Each engine's own commands and skills, quota, side questions, rewinds, a model per send, live model switches and its own goal loop (`session_command`, `engine_quota`, `session_aside`, `session_rewind`, `nativeGoal`).                                                                                                                                                                          | [`sessions.md`](./skills/references/sessions.md#engine-commands)                             |
+| **Engine features**          | Engine-specific commands, skills, quota and model controls; native side questions, rewinds and goal loops where exposed. Desktop has a distinct clawo-managed goal and explicit capability limits. | [`sessions.md`](./skills/references/sessions.md#engine-commands)                             |
 | **Modes**                    | agy's `/boost`, `/teamwork` and `/swarm`, Claude Code's workflows, Codex's sub-agents and review, grok's deep research, best-of-n and goal, asked for by verb from any engine: run natively, by a child on an engine that has it, or as clawo's own with agents on any engine; on a send, a session, a delegate call or a member of a fan-out, council, swarm or executor (`mode`, `clawo mode`). | [`sessions.md`](./skills/references/sessions.md#modes)                                       |
 | **Background work**          | A send that launches a Claude workflow, a background sub-agent or a grok research run can wait for its report (`awaitBackground`); the session stays busy and its workspace held until it reports.                                                                                                                                                                                                | [`sessions.md`](./skills/references/sessions.md#background-work)                             |
 | **Images and videos**        | Images from Codex (an animated GIF behind its `image_generation_animation` feature) and Antigravity, images and 1–15 s videos from grok and Cursor, returned on the send result as `images` and `videos`, files on your machine.                                                                                                                                                                                  | [`multi-engine.md`](./skills/references/multi-engine.md)                                     |
@@ -204,7 +290,7 @@ orchestrator does not edit its own code unattended.
 | **Engine failover**          | A session or goal that hits a usage limit goes on on the next engine of `fallbackEngines`, with the conversation carried over.                                                                                                                                                                                                                                                                    | [`sessions.md`](./skills/references/sessions.md#going-on-on-another-engine-at-a-usage-limit) |
 | **MCP servers per session**  | `mcpServers` on Claude Code, Codex, Cursor, OpenCode and ACP agents, given for one session and never written into the user's MCP config.                                                                                                                                                                                                                                                          | [`sessions.md`](./skills/references/sessions.md#mcp-servers)                                 |
 | **Workspace turns**          | Writing sessions in one repository take turns, across processes; read-only sessions and separate worktrees run alongside.                                                                                                                                                                                                                                                                         | [`sessions.md`](./skills/references/sessions.md#workspace-turns)                             |
-| **Same features everywhere** | Structured output, compaction, side questions and plan mode on every engine, done by clawo where an engine has none; `clawo capabilities` says which.                                                                                                                                                                                                                                             | [`tools.md`](./skills/references/tools.md)                                                   |
+| **Capability-aware fallbacks** | Plan, JSON and compaction fallbacks where supported; Desktop has no isolated side question or enforced read-only mode. `clawo capabilities` distinguishes native, fallback and unsupported.                                                                    | [`tools.md`](./skills/references/tools.md)                                                   |
 | **Live streaming**           | A turn's text and tool calls as they happen: SSE on HTTP, `clawo session-send --stream`, MCP progress, ACP tool updates.                                                                                                                                                                                                                                                                          | [`sessions.md`](./skills/references/sessions.md#streaming-a-turn)                            |
 | **A2A, both ways**           | `clawo serve` is an A2A 1.0 agent (`/.well-known/agent-card.json`, JSON-RPC at `/a2a`), and any A2A agent runs as an engine (`--a2a <url>`).                                                                                                                                                                                                                                                      | [`a2a.md`](./skills/references/a2a.md)                                                       |
 | **Claude accounts**          | Several Claude accounts, keys or gateways; a session moves to the next one at its usage limit and keeps its conversation.                                                                                                                                                                                                                                                                         | [`multi-engine.md`](./skills/references/multi-engine.md#claude-accounts-and-rotation)        |
@@ -216,9 +302,9 @@ orchestrator does not edit its own code unattended.
 | **Autoloop**                 | A Planner, Coder and Reviewer iterating on a workspace, each with its own engine and model; you chat with the Planner.                                                                                                                                                                                                                                                                            | [`autoloop.md`](./skills/references/autoloop.md)                                             |
 | **Ultraapp**                 | A short structured interview turned into a deployed web app at `localhost:19000/forge/<slug>/`.                                                                                                                                                                                                                                                                                                   | [`ultraapp.md`](./skills/references/ultraapp.md)                                             |
 | **ultracode**                | `session_start({ ultracode: true })` lets Claude orchestrate a dynamic workflow of subagents; the `workflow` mode reaches it from any engine.                                                                                                                                                                                                                                                     | [`tools.md`](./skills/references/tools.md)                                                   |
-| **Run ledger, spend caps**   | Every turn and every workflow run in a JSONL ledger (`clawo runs`, `--by model`); `maxBudgetUsd` per session or per run, which stops a turn in flight within about 15 seconds of passing it.                                                                                                                                                                                                      | [`observability.md`](./skills/references/observability.md)                                   |
+| **Run ledger, spend caps**   | Every turn and every workflow run in a JSONL ledger (`clawo runs`, `--by model`); spend caps stop interruptible engines as live usage reports arrive. Native Desktop caps gate future clawo work, not interruption of an app-owned turn.                                                                                                                                                                                                      | [`observability.md`](./skills/references/observability.md)                                   |
 | **OpenAI-compatible proxy**  | `POST /v1/chat/completions` routed to persistent sessions on the engine the model name selects, streamed back in OpenAI shape.                                                                                                                                                                                                                                                                    | [`openai-compat.md`](./skills/references/openai-compat.md)                                   |
-| **Dashboard**                | Autoloop, Council and Forge tabs with lifecycle controls and live event streams, and a Runs tab of durable workflow runs.                                                                                                                                                                                                                                                                         | [`dashboard.md`](./skills/references/dashboard.md)                                           |
+| **Dashboard**                | Autoloop, Council, Forge and Runs tabs, plus a Desktop tab for native Codex projects, threads, import and monitoring through the same shared manager.                                                                                                | [`dashboard.md`](./skills/references/dashboard.md)                                           |
 
 ## Built on Claw Orchestrator
 

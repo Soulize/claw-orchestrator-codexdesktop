@@ -116,8 +116,18 @@ describe('toolsFor', () => {
       listPersistedSessions: () => [],
     } as unknown as SessionManager;
     const tools = toolsFor(manager);
-    expect(tools.size).toBe(89);
-    for (const name of ['ultrareview_start', 'council_start', 'session_handoff', 'autoloop_start', 'fanout_start']) {
+    expect(tools.size).toBe(103);
+    for (const name of [
+      'ultrareview_start',
+      'council_start',
+      'session_handoff',
+      'autoloop_start',
+      'fanout_start',
+      'codex_desktop_status',
+      'codex_desktop_submit',
+      'codex_desktop_wait',
+      'codex_desktop_inspect',
+    ]) {
       expect(tools.has(name)).toBe(true);
     }
     const out = await tools.get('session_list')!.execute('t', {});

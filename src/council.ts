@@ -180,7 +180,8 @@ const VALID_AGENT_NAME = /^[a-zA-Z0-9_-]+$/;
  * Seats on the other engines commit themselves: Claude Code, OpenCode, ACP and
  * custom engines run under no sandbox clawo sets; grok, Cursor and agy are
  * sandboxed only when asked, and how each treats git metadata there is not
- * measured.
+ * measured. Codex Desktop keeps the app's permissions; clawo does not enforce
+ * its sandbox and does not assume it has Codex's workspace-write restrictions.
  */
 function councilCommitsForSeat(engine: EngineType, sandboxMode: AgentPersona['sandboxMode']): boolean {
   return (

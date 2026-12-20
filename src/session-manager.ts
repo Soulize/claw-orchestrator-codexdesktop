@@ -59,6 +59,12 @@ interface PersistedSession {
   model?: string;
   engine?: EngineType;
   sandboxMode?: SessionConfig['sandboxMode'];
+  desktopProjectId?: string;
+  desktopHostId?: string;
+  desktopThreadTitle?: string;
+  desktopProjectless?: boolean;
+  desktopDirectoryName?: string;
+  effort?: EffortLevel;
   autoCompactPercent?: number;
   chrome?: boolean;
   /** The Claude account the caller asked for (a name or `auto`), not the one it moved to. */
@@ -400,6 +406,19 @@ import {
 import { PersistentGeminiSession } from './persistent-gemini-session.js';
 import { CODEX_EXEC_NO_APPROVALS, PersistentCodexSession } from './persistent-codex-session.js';
 import { PersistentCodexAppServerSession, type ThreadGoal } from './persistent-codex-app-session.js';
+import { PersistentCodexDesktopSession } from './persistent-codex-desktop-session.js';
+import { getCodexDesktopRelay, disposeCodexDesktopRelays } from './codex-desktop-relay.js';
+import {
+  DesktopReceiptStore,
+  loadDesktopModelCatalog,
+  listDesktopSkills,
+  listDesktopPlugins,
+  listDesktopMcpConfig,
+  readDesktopThreadRecord,
+  readNativeThreadGoal,
+  readSubAgentSpawnEdges,
+} from './codex-desktop-state.js';
+import { EventEmitter } from 'node:events';
 import type { GoalSession } from './kernel/nodes/goal.js';
 import { ClaudeGoalSession, type ClaudeGoalOpen } from './claude-goal-session.js';
 import { TURN_GOAL_ENGINES, TurnGoalSession, type TurnGoalHost } from './turn-goal-session.js';
@@ -1271,7 +1290,7 @@ function validateAutoloopRole(
 function defaultModelFor(engine: EngineType, defaultModel: string | undefined): string | undefined {
   if (!defaultModel || engine === 'claude') return defaultModel;
   const owner = resolveEngineAndModel(defaultModel).engine;
-  return owner === (engine === 'codex-app' ? 'codex' : engine) ? defaultModel : undefined;
+  return owner === (engine === 'codex-app' || engine === 'codex-desktop' ? 'codex' : engine) ? defaultModel : undefined;
 }
 
 function validateAutoloopEffort(role: AutoloopRoleName, effort: EffortLevel | undefined): void {
@@ -1775,6 +1794,10 @@ export async function interruptRunning(session: unknown, engine: string): Promis
 
 export class SessionManager {
   private sessions = new Map<string, ManagedSession>();
+  /** One control-plane event feed, shared by MCP, CLI and the Dashboard. */
+  private readonly _sessionEvents = new EventEmitter();
+  private readonly _desktopObservations = new Map<string, Promise<TurnResult>>();
+  private readonly _desktopLedgerBaselines = new Map<string, { before: LedgerSnapshot; started: number }>();
   /** Goal adapters over `claude` sessions, by session name; dropped when the session stops. */
   private _claudeGoals = new Map<string, ClaudeGoalSession | TurnGoalSession>();
   /** By session: what clawo's goal loop sends to on a session whose turns go through a command (`_turnGoalHost`). */
@@ -2023,7 +2046,11 @@ export class SessionManager {
       name,
       cwd: config.cwd || persisted?.cwd || process.cwd(),
       permissionMode: config.permissionMode || configured.permissionMode || this.pluginConfig.defaultPermissionMode,
-      effort: config.effort || configured.effort || this.pluginConfig.defaultEffort,
+      effort:
+        config.effort ||
+        (engine === 'codex-desktop' ? persisted?.effort : undefined) ||
+        configured.effort ||
+        this.pluginConfig.defaultEffort,
       model:
         config.model ||
         // A registry entry's model is its engine's: a session restarted on another engine does not take it.
@@ -2031,6 +2058,14 @@ export class SessionManager {
         configured.model ||
         defaultModelFor(engine, generalModel) ||
         defaultModelFor(engine, this.pluginConfig.defaultModel),
+      ...(engine === 'codex-desktop'
+        ? {
+            desktopProjectId: persisted?.desktopProjectId,
+            desktopThreadTitle: persisted?.desktopThreadTitle,
+            desktopProjectless: persisted?.desktopProjectless,
+            desktopDirectoryName: persisted?.desktopDirectoryName,
+          }
+        : {}),
       sandboxMode: config.sandboxMode ?? persisted?.sandboxMode ?? configured.sandboxMode,
       autoCompactPercent: config.autoCompactPercent ?? persisted?.autoCompactPercent ?? configured.autoCompactPercent,
       chrome: config.chrome ?? persisted?.chrome ?? configured.chrome,
@@ -2337,6 +2372,24 @@ export class SessionManager {
     this.sessions.set(name, managed);
     managed.ledgerMark = this._statsSnapshot(managed);
     session.on(SESSION_EVENT.UNSOLICITED_RESULT, (payload: unknown) => this._onEngineTurn(name, session, payload));
+    if (session instanceof PersistentCodexDesktopSession) {
+      managed.cwd = session.actualCwd;
+      managed.config.cwd = session.actualCwd;
+      session.on('thread-bound', () => {
+        managed.cwd = session.actualCwd;
+        managed.config.cwd = session.actualCwd;
+        if (!managed.skipPersistence) {
+          this._persistSession(name, managed);
+          this._savePersisted();
+        }
+        this._sessionEvents.emit('event', { name, type: 'thread-bound', session: this._toSessionInfo(name, managed) });
+      });
+      session.on('desktop-event', (event: unknown) => {
+        managed.lastActivity = Date.now();
+        this._sessionEvents.emit('event', { name, type: 'desktop-event', event });
+      });
+    }
+    this._sessionEvents.emit('event', { name, type: 'session-started', session: this._toSessionInfo(name, managed) });
     // Registered on the standing forum before its engine started (above): what waits for it goes in now.
     if (plain) this._messaging.idle(name);
 
@@ -5682,6 +5735,8 @@ export class SessionManager {
       poll.unref?.();
       return;
     }
+    // This is a bounded Claw coordination lease, not ownership of Desktop's
+    // runtime: an observer timeout never kills or cancels a native Desktop task.
     if (!managed.session.isBusy) return hold.release();
     const until = Date.now() + STOPPED_ENGINE_GRACE_MS + STOPPED_ENGINE_KILL_WAIT_MS + 1_000;
     const timer = setInterval(() => {
@@ -7262,7 +7317,11 @@ export class SessionManager {
     // agy and Cursor name their models their own way (an effort suffix, orchestrators, other vendors' models
     // they serve), mostly not in the registry: `agy models` / `cursor-agent models` know them, and the engine
     // refuses at the next turn a name it doesn't
-    const ownNames = acpAgent || managed.config.engine === 'agy' || managed.config.engine === 'cursor';
+    const ownNames =
+      acpAgent ||
+      managed.config.engine === 'agy' ||
+      managed.config.engine === 'cursor' ||
+      managed.config.engine === 'codex-desktop';
     const looksValid = ownNames || !!lookupModel(resolvedModel) || resolvedModel.includes('/');
     if (!looksValid) {
       throw new Error(
@@ -8034,8 +8093,13 @@ export class SessionManager {
       this._proxyPort = null;
       this._proxyToken = null;
     }
-    // Persist final state (TTL-expired sessions already removed by cleanup)
+    // Persist final state (TTL-expired sessions already removed by cleanup).
+    // Desktop's native runtime is not a child process and is never terminated.
     this._savePersisted();
+    disposeCodexDesktopRelays();
+    this._desktopObservations.clear();
+    this._desktopLedgerBaselines.clear();
+    this._sessionEvents.removeAllListeners();
   }
 
   // ─── Codex goals (codex-app engine only) ─────────────────────────────
@@ -8068,6 +8132,13 @@ export class SessionManager {
     const session = managed?.session;
     if (!managed || !session) return undefined;
     if (session instanceof PersistentCodexAppServerSession) return session;
+    if (session instanceof PersistentCodexDesktopSession) {
+      if (opts.native)
+        throw new CapabilityUnsupportedError(
+          'Codex Desktop exposes native goals for observation only; use a Claw-managed goal without nativeGoal',
+        );
+      return session.clawGoalSession;
+    }
     const engine = managed.config.engine ?? 'claude';
     const claude = session instanceof PersistentClaudeSession;
     if (opts.native && !claude) return this._nativeGoalSession(name, managed, open);
@@ -8156,6 +8227,10 @@ export class SessionManager {
       | { action: 'set'; objective: string; tokenBudget?: number | null }
       | { action: 'pause' | 'resume' | 'clear' | 'get' },
   ): Promise<{ ok: true; goal: ThreadGoal | null }> {
+    if (this._getSession(name).session instanceof PersistentCodexDesktopSession) {
+      const result = await this.codexDesktopGoal(name, op);
+      return { ok: true, goal: (result.clawGoal ?? null) as ThreadGoal | null };
+    }
     // Through the surface that holds the workspace while the goal is active.
     const goal = this._heldGoal(name, this._getCodexAppSession(name, '/goal') as unknown as GoalSession);
     switch (op.action) {
@@ -8187,7 +8262,7 @@ export class SessionManager {
     const managed = this.sessions.get(name);
     if (!managed) throw new Error(`Session not found: ${name}`);
     const session = managed.session as CodexAppSession;
-    if (typeof session.interrupt !== 'function') {
+    if (managed.config.engine === 'codex-desktop' || typeof session.interrupt !== 'function') {
       const engine = managed.config.engine || 'claude';
       throw new Error(
         `Session "${name}" uses engine "${engine}" which does not support ${feature}. ` +
@@ -8197,22 +8272,36 @@ export class SessionManager {
     return session;
   }
 
-  async codexInterrupt(name: string): Promise<{ ok: true; interrupted: boolean }> {
-    const r = await this._getCodexAppSession(name, 'turn/interrupt').interrupt();
-    return { ok: true, ...r };
+  async codexInterrupt(name: string): Promise<{ ok: true; interrupted: boolean; [key: string]: unknown }> {
+    const desktop = this._getSession(name).session;
+    const r =
+      desktop instanceof PersistentCodexDesktopSession
+        ? await desktop.interrupt()
+        : await this._getCodexAppSession(name, 'turn/interrupt').interrupt();
+    return { ok: true, ...r, interrupted: r.interrupted === true };
   }
 
   async codexSteer(
     name: string,
     text: string,
-  ): Promise<{ ok: true; steered: boolean; turnId?: string; text?: string }> {
-    const r = await this._getCodexAppSession(name, 'turn/steer').steer(text);
+  ): Promise<{ ok: true; steered: boolean; turnId?: string; text?: string; [key: string]: unknown }> {
+    const desktop = this._getSession(name).session;
+    const r =
+      desktop instanceof PersistentCodexDesktopSession
+        ? await desktop.steer(text)
+        : await this._getCodexAppSession(name, 'turn/steer').steer(text);
     return { ok: true, ...r };
   }
 
   async codexForkThread(name: string): Promise<{ ok: true; threadId: string }> {
-    const r = await this._getCodexAppSession(name, 'thread/fork').forkThread();
-    return { ok: true, ...r };
+    const desktop = this._getSession(name).session;
+    const r =
+      desktop instanceof PersistentCodexDesktopSession
+        ? await desktop.forkThread()
+        : await this._getCodexAppSession(name, 'thread/fork').forkThread();
+    if (typeof r.threadId !== 'string')
+      throw new Error('Desktop fork is pending; inspect its clientThreadId before continuing');
+    return { ok: true, threadId: r.threadId };
   }
 
   /** Drops the last `numTurns` turns from the conversation; files the turns changed stay changed. */
@@ -8222,6 +8311,9 @@ export class SessionManager {
   }
 
   async codexModels(name: string): Promise<{ ok: true; models: unknown[] }> {
+    if (this._getSession(name).session instanceof PersistentCodexDesktopSession) {
+      return { ok: true, models: await this.codexDesktopModels() };
+    }
     const models = await this._getCodexAppSession(name, 'model/list').listModels();
     return { ok: true, models };
   }
@@ -8230,8 +8322,403 @@ export class SessionManager {
     name: string,
     opts: { cwd?: string; searchTerm?: string; archived?: boolean; cursor?: string; limit?: number } = {},
   ): Promise<{ ok: true; data: unknown[]; nextCursor: string | null }> {
+    if (this._getSession(name).session instanceof PersistentCodexDesktopSession) {
+      const r = await this.codexDesktopThreads({ mode: 'history', source: 'codex', hostId: 'local', ...opts });
+      return {
+        ok: true,
+        data: Array.isArray(r.threads) ? r.threads : [],
+        nextCursor: typeof r.nextCursor === 'string' ? r.nextCursor : null,
+      };
+    }
     const r = await this._getCodexAppSession(name, 'thread/list').listThreads(opts);
     return { ok: true, ...r };
+  }
+
+  // ─── Codex Desktop native runtime ─────────────────────────────────────
+
+  onSessionEvent(listener: (event: { name?: string; type: string; [key: string]: unknown }) => void): () => void {
+    this._sessionEvents.on('event', listener);
+    return () => this._sessionEvents.off('event', listener);
+  }
+
+  sessionsOverview(): Record<string, unknown> {
+    return {
+      sessions: this.listSessions(),
+      persisted: this.listPersistedSessions(),
+      relay: getCodexDesktopRelay().status(),
+    };
+  }
+
+  async restorePersistedDesktopSessions(name?: string): Promise<Record<string, unknown>> {
+    const restored: SessionInfo[] = [];
+    const unavailable: Array<{ name: string; reason: string }> = [];
+    // Merge only disk records, never replay tasks or create replacement threads.
+    for (const saved of loadPersistedSessions().values()) {
+      if (saved.engine !== 'codex-desktop' || (name && saved.name !== name)) continue;
+      this.persistedSessions.set(saved.name, saved);
+      try {
+        restored.push(
+          await this.startSession({
+            name: saved.name,
+            engine: 'codex-desktop',
+            resumeSessionId: saved.claudeSessionId,
+          }),
+        );
+      } catch (error) {
+        unavailable.push({ name: saved.name, reason: (error as Error).message });
+      }
+    }
+    return { restored, unavailable };
+  }
+
+  private _desktopSession(name: string): PersistentCodexDesktopSession {
+    const session = this._getSession(name).session;
+    if (!(session instanceof PersistentCodexDesktopSession))
+      throw new CapabilityUnsupportedError(`Session '${name}' is not a codex-desktop session`);
+    return session;
+  }
+
+  private _desktopThreadId(target: string): string {
+    if (!target?.trim()) throw new Error('A session name or native Desktop threadId is required');
+    const managed = this.sessions.get(target);
+    if (!managed) return target;
+    const id = this._desktopSession(target).codexThreadId;
+    if (!id) throw new Error(`Session '${target}' has not created a native Desktop thread yet`);
+    return id;
+  }
+
+  async codexDesktopStatus(): Promise<Record<string, unknown>> {
+    const relay = getCodexDesktopRelay();
+    let reason: string | undefined;
+    try {
+      await relay.listTools();
+    } catch (error) {
+      reason = (error as Error).message;
+    }
+    return {
+      ...relay.status(),
+      ...(reason ? { reason } : {}),
+      sessions: this.listSessions().filter((s) => s.engine === 'codex-desktop'),
+    };
+  }
+
+  codexDesktopSetExecutor(threadId: string): Record<string, unknown> {
+    getCodexDesktopRelay().setConfiguredExecutorThread(threadId);
+    return getCodexDesktopRelay().status();
+  }
+
+  async codexDesktopBootstrapExecutor(opts: { force?: boolean } = {}): Promise<Record<string, unknown>> {
+    return getCodexDesktopRelay().bootstrapExecutor({ force: opts.force === true });
+  }
+
+  async codexDesktopProjects(): Promise<unknown> {
+    return getCodexDesktopRelay().listProjects();
+  }
+
+  async codexDesktopModels(): Promise<unknown[]> {
+    return loadDesktopModelCatalog(await getCodexDesktopRelay().listTools());
+  }
+
+  async codexDesktopThreads(opts: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    const { cwd, searchTerm, ...native } = opts;
+    const response = await getCodexDesktopRelay().listThreads(native);
+    const annotate = (rows: unknown) =>
+      Array.isArray(rows)
+        ? rows
+            .filter(
+              (row: Record<string, unknown>) =>
+                (!cwd || row.cwd === cwd) &&
+                (!searchTerm ||
+                  String(row.title ?? '')
+                    .toLowerCase()
+                    .includes(String(searchTerm).toLowerCase())),
+            )
+            .map((row: Record<string, unknown>) => ({
+              ...row,
+              managedAs: this.listSessions()
+                .filter((s) => s.engine === 'codex-desktop' && s.claudeSessionId === row.id)
+                .map((s) => s.name),
+            }))
+        : [];
+    return { ...response, threads: annotate(response.threads), pinnedThreads: annotate(response.pinnedThreads) };
+  }
+
+  async codexDesktopImport(opts: { threadId: string; name?: string; cwd?: string }): Promise<SessionInfo> {
+    if (!opts.threadId?.trim()) throw new Error('threadId is required');
+    const existing = this.listSessions().find(
+      (s) => s.engine === 'codex-desktop' && s.claudeSessionId === opts.threadId,
+    );
+    if (existing && !opts.name) return existing;
+    const native = await getCodexDesktopRelay().readThread({ threadId: opts.threadId, includeTurns: false });
+    const thread = native.thread as Record<string, unknown> | undefined;
+    const cwd =
+      opts.cwd ??
+      (typeof thread?.cwd === 'string'
+        ? thread.cwd
+        : typeof native.cwd === 'string'
+          ? native.cwd
+          : readDesktopThreadRecord(opts.threadId)?.cwd);
+    if (!cwd) throw new Error('Desktop did not report the imported thread working directory');
+    return this.startSession({
+      name: opts.name ?? `desktop-${opts.threadId}`,
+      engine: 'codex-desktop',
+      cwd,
+      resumeSessionId: opts.threadId,
+    });
+  }
+
+  async codexDesktopRead(opts: { target: string; [key: string]: unknown }): Promise<Record<string, unknown>> {
+    const { target, ...read } = opts;
+    return getCodexDesktopRelay().readThread({ ...read, threadId: this._desktopThreadId(target) });
+  }
+
+  async codexDesktopRename(target: string, title: string): Promise<unknown> {
+    if (!title?.trim()) throw new Error('title is required');
+    const result = await getCodexDesktopRelay().setThreadTitle(this._desktopThreadId(target), title);
+    const managed = this.sessions.get(target);
+    if (managed) {
+      managed.config.desktopThreadTitle = title;
+      this._persistSession(target, managed);
+    }
+    return result;
+  }
+
+  async codexDesktopOpen(target: string): Promise<unknown> {
+    return getCodexDesktopRelay().navigateToThread(this._desktopThreadId(target));
+  }
+
+  async codexDesktopSubmit(
+    name: string,
+    message: string,
+    opts: {
+      requestId?: string;
+      model?: string;
+      effort?: EffortLevel;
+      plan?: boolean;
+      timeout?: number;
+      filePaths?: string[];
+      imagePaths?: string[];
+    } = {},
+  ): Promise<Record<string, unknown>> {
+    const managed = this._getSession(name);
+    const session = this._desktopSession(name);
+    if (managed.config.executor || managed.config.swarm)
+      throw new CapabilityUnsupportedError(
+        'Use session_send for orchestrated or swarm sessions so their runtime owns delivery',
+      );
+    const release = await this._acquireSendChain(name, managed);
+    let hold: WorkspaceHold | undefined;
+    let watching = false;
+    try {
+      this._checkBudgets(name, managed);
+      hold = await this._holdWorkspace(name, managed, 'turn', true);
+      const before = this._statsSnapshot(managed);
+      const started = Date.now();
+      const references = [...(opts.filePaths ?? []), ...(opts.imagePaths ?? [])];
+      const receipt = await session.submitAsync(message, {
+        ...opts,
+        fileReferences: references,
+        allowFileReferences: references.length > 0,
+      });
+      if (receipt.sessionName !== name) new DesktopReceiptStore().patch(receipt.deliveryId, { sessionName: name });
+      managed.lastActivity = Date.now();
+      if (!managed.skipPersistence) {
+        this._persistSession(name, managed);
+        this._savePersisted();
+      }
+      // A retry of a requestId observes its original delivery, never another turn
+      // or a second ledger row. The receipt store retains the latest lifecycle.
+      if (!this._desktopObservations.has(receipt.deliveryId) && !['completed', 'failed'].includes(receipt.status)) {
+        watching = true;
+        if (!this._desktopLedgerBaselines.has(receipt.deliveryId))
+          this._desktopLedgerBaselines.set(receipt.deliveryId, { before, started });
+        const observation = session.waitForReply(receipt.deliveryId, { timeout: opts.timeout ?? TURN_TIMEOUT_MS });
+        this._desktopObservations.set(receipt.deliveryId, observation);
+        void observation
+          .then((result) => this._recordDesktopTerminal(receipt.deliveryId, name, managed, result))
+          .catch((error: unknown) => {
+            // A disconnected observer is not proof that the native task failed.
+            this.logger.warn(`Desktop observation ${receipt.deliveryId}: ${(error as Error).message}`);
+          })
+          .finally(() => {
+            if (this._desktopObservations.get(receipt.deliveryId) === observation)
+              this._desktopObservations.delete(receipt.deliveryId);
+            if (hold) this._releaseWhenIdle(managed, hold);
+            release();
+          });
+      }
+      return { ...receipt, attachmentDelivery: references.length ? 'prompt-file-reference' : undefined };
+    } finally {
+      if (!watching) {
+        hold?.release();
+        release();
+      }
+    }
+  }
+
+  private _recordDesktopTerminal(deliveryId: string, name: string, managed: ManagedSession, result: TurnResult): void {
+    if (
+      !['success', 'completed', 'complete', 'failed', 'interrupted', 'cancelled', 'canceled'].includes(
+        String(result.event.subtype),
+      )
+    )
+      return;
+    const baseline = this._desktopLedgerBaselines.get(deliveryId);
+    if (!baseline) return;
+    this._desktopLedgerBaselines.delete(deliveryId);
+    this._recordRunTurn(
+      name,
+      managed,
+      baseline.before,
+      baseline.started,
+      result.event.is_error ? String(result.event.result ?? 'Desktop turn failed') : undefined,
+      managed.config.ownerRunId,
+    );
+  }
+
+  async codexDesktopWait(opts: {
+    deliveryId?: string;
+    name?: string;
+    timeout?: number;
+  }): Promise<Record<string, unknown>> {
+    const store = new DesktopReceiptStore();
+    const receipt = opts.deliveryId
+      ? store.get(opts.deliveryId)
+      : store
+          .list()
+          .filter((r) => r.sessionName === opts.name)
+          .at(-1);
+    if (!receipt)
+      throw new Error('No matching durable Desktop delivery receipt; inspect the existing task rather than resending');
+    const name = opts.name ?? receipt.sessionName;
+    if (!name) throw new Error('This receipt has no managed session name; import its native thread and read it');
+    if (!this.hasSession(name))
+      await this.startSession({ name, engine: 'codex-desktop', resumeSessionId: receipt.threadId });
+    const existing = this._desktopObservations.get(receipt.deliveryId);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const observation =
+        existing ?? this._desktopSession(name).waitForReply(receipt.deliveryId, { timeout: opts.timeout });
+      if (!existing && !['completed', 'failed'].includes(receipt.state ?? '')) {
+        const managed = this._getSession(name);
+        if (!this._desktopLedgerBaselines.has(receipt.deliveryId))
+          this._desktopLedgerBaselines.set(receipt.deliveryId, {
+            before: this._statsSnapshot(managed),
+            started: Date.parse(receipt.createdAt) || Date.now(),
+          });
+        this._desktopObservations.set(receipt.deliveryId, observation);
+        void observation
+          .then((result) => this._recordDesktopTerminal(receipt.deliveryId, name, managed, result))
+          .catch((error: unknown) =>
+            this.logger.warn(`Desktop observation ${receipt.deliveryId}: ${(error as Error).message}`),
+          )
+          .finally(() => {
+            if (this._desktopObservations.get(receipt.deliveryId) === observation)
+              this._desktopObservations.delete(receipt.deliveryId);
+          });
+      }
+      const result =
+        existing && opts.timeout !== undefined
+          ? await Promise.race([
+              observation,
+              new Promise<TurnResult>((resolve) => {
+                timer = setTimeout(
+                  () =>
+                    resolve({
+                      text: '',
+                      event: {
+                        type: 'result',
+                        subtype: 'observer-timeout',
+                        deliveryId: receipt.deliveryId,
+                        nativeTaskCancelled: false,
+                      },
+                    }),
+                  Math.max(0, opts.timeout!),
+                );
+              }),
+            ])
+          : await observation;
+      return { ...result, deliveryId: receipt.deliveryId, threadId: receipt.threadId };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async codexDesktopRespond(
+    name: string,
+    opts: { action: 'approve' | 'reject' | 'answer'; text?: string; openInDesktop?: boolean },
+  ): Promise<Record<string, unknown>> {
+    const session = this._desktopSession(name);
+    const pending = session.desktopState.pendingInteraction as { source?: string } | null;
+    if (pending?.source === 'codex-desktop') return session.respondInteraction({ response: opts });
+    const goal = await session.getGoal();
+    if (goal.proposal && opts.action === 'approve') return this.codexDesktopGoal(name, { action: 'confirm' });
+    if (goal.proposal && opts.action === 'reject') return this.codexDesktopGoal(name, { action: 'clear' });
+    return session.respondInteraction({ response: opts });
+  }
+
+  async codexDesktopAttachments(
+    name: string,
+    action: 'list' | 'create' | 'remove',
+    payload: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    return this._desktopSession(name).attachments(action, payload);
+  }
+
+  async codexDesktopGoal(
+    name: string,
+    opts: {
+      action: 'set' | 'get' | 'confirm' | 'update' | 'pause' | 'resume' | 'clear';
+      objective?: string;
+      tokenBudget?: number | null;
+      requireConfirmation?: boolean;
+    },
+  ): Promise<Record<string, unknown>> {
+    const session = this._desktopSession(name);
+    const held = this._heldGoal(name, session.clawGoalSession);
+    switch (opts.action) {
+      case 'set':
+      case 'update':
+        if (!opts.objective?.trim()) throw new Error('objective is required');
+        await session.setGoal({ objective: opts.objective, tokenBudget: opts.tokenBudget });
+        if (opts.requireConfirmation === false) {
+          this._checkBudgets(name, this._getSession(name));
+          await session.confirmGoal((goal) => held.setGoal(goal));
+        }
+        break;
+      case 'confirm':
+        this._checkBudgets(name, this._getSession(name));
+        await session.confirmGoal((goal) => held.setGoal(goal));
+        break;
+      case 'pause':
+        await held.setGoal({ status: 'paused' });
+        break;
+      case 'resume':
+        await held.setGoal({ status: 'active' });
+        break;
+      case 'clear':
+        await held.clearGoal();
+        await session.clearGoal();
+        break;
+      case 'get':
+        break;
+    }
+    return session.getGoal();
+  }
+
+  async codexDesktopInspect(opts: { target?: string; cwd?: string } = {}): Promise<Record<string, unknown>> {
+    const managed = opts.target && this.sessions.has(opts.target) ? this._desktopSession(opts.target) : undefined;
+    const threadId = managed?.codexThreadId ?? opts.target;
+    const thread = threadId ? readDesktopThreadRecord(threadId) : undefined;
+    const cwd = managed?.actualCwd ?? opts.cwd ?? thread?.cwd;
+    return {
+      ...(managed ? await managed.inspect() : {}),
+      ...(thread ? { thread } : {}),
+      skills: listDesktopSkills(cwd),
+      plugins: listDesktopPlugins(),
+      mcp: listDesktopMcpConfig(cwd),
+      ...(threadId ? { nativeGoal: readNativeThreadGoal(threadId), subagents: readSubAgentSpawnEdges(threadId) } : {}),
+    };
   }
 
   // ─── Claude /goal helpers (CLI 2.1.139, claude engine only) ────────
@@ -8484,6 +8971,7 @@ export class SessionManager {
    * already handles that via the captured `thread_id` from `thread.started`.
    */
   async codexResume(opts: {
+    engine?: 'codex' | 'codex-app' | 'codex-desktop';
     sessionId?: string;
     last?: boolean;
     message: string;
@@ -8497,6 +8985,22 @@ export class SessionManager {
     usage?: CodexUsage;
     events: unknown[];
   }> {
+    if (opts.engine === 'codex-desktop' || opts.engine === 'codex-app') {
+      if (!opts.sessionId)
+        throw new Error('A native threadId is required; last=true is not safe for Desktop or app-server resume');
+      const imported =
+        opts.engine === 'codex-desktop'
+          ? await this.codexDesktopImport({ threadId: opts.sessionId, cwd: opts.cwd })
+          : await this.startSession({
+              name: `codex-app-resume-${opts.sessionId}`,
+              engine: 'codex-app',
+              resumeSessionId: opts.sessionId,
+              cwd: opts.cwd,
+            });
+      const result = await this.sendMessage(imported.name, opts.message, { model: opts.model, timeout: opts.timeout });
+      if (result.error) throw new Error(result.error);
+      return { ok: true, text: result.output, threadId: result.sessionId, events: result.events };
+    }
     if (!opts.sessionId && !opts.last) {
       throw new Error('codexResume requires either sessionId or last=true');
     }
@@ -8974,6 +9478,16 @@ export class SessionManager {
       model: managed.config.resolvedModel || managed.config.model,
       engine: managed.config.engine,
       sandboxMode: managed.config.sandboxMode,
+      ...(managed.config.engine === 'codex-desktop'
+        ? {
+            desktopProjectId: managed.config.desktopProjectId,
+            desktopHostId: 'local',
+            desktopThreadTitle: managed.config.desktopThreadTitle,
+            desktopProjectless: managed.config.desktopProjectless,
+            desktopDirectoryName: managed.config.desktopDirectoryName,
+            effort: managed.config.effort,
+          }
+        : {}),
       autoCompactPercent: managed.config.autoCompactPercent,
       chrome: managed.config.chrome,
       claudeAccount: managed.config.claudeAccount,
@@ -9271,6 +9785,12 @@ export class SessionManager {
       stats,
       costUsd: Math.round(costUsd * 10000) / 10000,
       ...(managed.account ? { claudeAccount: managed.account } : {}),
+      ...(managed.session instanceof PersistentCodexDesktopSession
+        ? {
+            desktopState: managed.session.desktopState,
+            engineVersion: String(getCodexDesktopRelay().status().desktopVersion ?? '') || undefined,
+          }
+        : {}),
     };
     if (managed.config.maxBudgetUsd) {
       info.budgetUsd = managed.config.maxBudgetUsd;
@@ -9352,7 +9872,7 @@ export class SessionManager {
     // `sessionId` on a codex-app session is a label of ours; `thread/resume`
     // needs the app-server's own thread id, and silently opened a new thread
     // when handed the label.
-    if (engine === 'codex-app') {
+    if (engine === 'codex-app' || engine === 'codex-desktop') {
       return (session as { codexThreadId?: string }).codexThreadId;
     }
     // Likewise an ACP session's `sessionId` is ours; the agent resumes its own.
@@ -9371,6 +9891,7 @@ export class SessionManager {
     if (engine === 'codex') return id && !/^codex-\d+-/.test(id) ? id : undefined;
     if (engine === 'grok') return id && !/^grok-\d+-/.test(id) ? id : undefined;
     if (engine === 'codex-app') return id && !id.startsWith('codex-app-') ? id : undefined;
+    if (engine === 'codex-desktop') return id && !id.startsWith('codex-desktop-') ? id : undefined;
     if (engine === 'acp') return id && !id.startsWith('acp-') ? id : undefined;
     if (engine === 'a2a') return id && !id.startsWith('a2a-') ? id : undefined;
     return id;
@@ -9405,6 +9926,8 @@ export class SessionManager {
         return new PersistentCodexSession(config, process.env.CODEX_BIN);
       case 'codex-app':
         return new PersistentCodexAppServerSession(config, process.env.CODEX_BIN);
+      case 'codex-desktop':
+        return new PersistentCodexDesktopSession(config);
       case 'cursor':
         return new PersistentCursorSession(config, process.env.CURSOR_BIN);
       case 'grok':

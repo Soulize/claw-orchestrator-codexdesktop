@@ -1,6 +1,6 @@
 # MCP integration
 
-Claw Orchestrator ships a Model Context Protocol (MCP) server (`clawo-mcp`) so any MCP-compatible host can drive its 89 tools.
+Claw Orchestrator ships a Model Context Protocol (MCP) server (`clawo-mcp`) so any MCP-compatible host can drive its 103 tools.
 
 This document covers:
 
@@ -39,6 +39,7 @@ Tools fall into a few groups:
 | Multi-agent council     | `council_start`, `council_status`, `council_abort`, `council_inject`, `council_review`, `council_accept`, `council_reject`                                                                                                  |
 | Ultraplan / ultrareview | `ultraplan_start`, `ultraplan_status`, `ultrareview_start`, `ultrareview_status`                                                                                                                                            |
 | Autoloop                | `autoloop_start`, `autoloop_chat`, `autoloop_status`, `autoloop_list`, `autoloop_reset_agent`, `autoloop_rebind_role`, `autoloop_stop`, `autoloop_resume`                                                                   |
+| Codex Desktop | `codex_desktop_status`, `codex_desktop_projects`, `codex_desktop_threads`, `codex_desktop_models`, `codex_desktop_import`, `codex_desktop_read`, `codex_desktop_rename`, `codex_desktop_open`, `codex_desktop_submit`, `codex_desktop_wait`, `codex_desktop_respond`, `codex_desktop_attachments`, `codex_desktop_goal`, `codex_desktop_inspect` |
 | Codex specifics         | `codex_resume`, `codex_review`, `codex_goal_set`, `codex_goal_get`, `codex_goal_pause`, `codex_goal_resume`, `codex_goal_clear`                                                                                             |
 | Codex app-server        | `codex_interrupt`, `codex_steer`, `codex_fork`, `codex_rollback`, `codex_models`, `codex_thread_list`                                                                                                                       |
 | Claude specifics        | `claude_goal_set`, `claude_goal_status`, `claude_goal_clear`, `claude_agents_list`, `plugin_details`                                                                                                                        |
@@ -59,10 +60,48 @@ npm install -g @enderfga/claw-orchestrator
 
 When invoked, `clawo-mcp`:
 
-1. Sets `CLAWO_NO_EMBEDDED_SERVER=1` (unless the variable is already set) so the orchestrator does not bind its HTTP control plane (port 18796) — MCP-only deployments do not need it.
-2. Captures the plugin's registered tools via an in-memory shim.
-3. Speaks MCP over stdio. All log lines go to stderr; stdout is reserved for the protocol.
-4. Exits when the host closes its stdin or sends SIGTERM or SIGINT, after stopping the sessions it started, with their engine processes and temporary files.
+1. Captures the plugin's registered tool schemas; handlers bind to the selected SessionManager, not a competing hidden manager.
+2. Reuses an authenticated shared control server at `CLAWO_API_URL` (default `http://127.0.0.1:18796`) when present. Authentication uses `CLAWO_AUTH_TOKEN`, `OPENCLAW_SERVER_TOKEN`, or `~/.openclaw/server-token`.
+3. If the default server is absent, starts one local manager with the shared HTTP control plane, so the CLI, Dashboard and MCP see the same sessions. A startup bind race rechecks the winner before any tool call. An explicit unavailable endpoint, authentication refusal or unrelated service is an error, not permission to start a shadow manager.
+4. Speaks MCP over stdio; logs go to stderr. A dispatched tool call is never silently replayed on another manager after a disconnect, because its effect may already have happened.
+5. Exits on stdin close, SIGTERM or SIGINT. An MCP client attached to an existing shared server does not stop that server or its sessions. A manager/server owned by the MCP process is shut down with it.
+
+Set `CLAWO_MCP_STANDALONE=1` for the legacy isolated in-process manager with no shared HTTP discovery/binding.
+This deliberate standalone mode has its own in-memory sessions and does not provide shared Dashboard visibility.
+Normal MCP mode restores persisted native Desktop thread associations through the shared manager.
+
+### Native Codex Desktop from MCP
+
+Use the [built Desktop fork](../../README.md#source-build-this-fork), not upstream npm, for these tools. An MCP
+host can run `node` with the absolute path to this checkout's built `dist/bin/mcp-server.js` and set
+`CLAWO_MCP_TOOLS` to `@core,@codex-desktop`. This avoids accidentally resolving an upstream global `clawo-mcp`.
+
+The 14 `codex_desktop_*` tools operate on the running Windows Microsoft Store Codex app via its native
+`codex-app-tools` pipe; actual tasks/turns never use an independent app-server. Existing dedicated executor
+configuration is reused. If absent, the first native `tools/call` automatically initializes one by default,
+only after verified native pipe connection; `connect`, `listTools` and status never spawn bootstrap.
+
+The narrow setup exception uses the Store app's bundled `resources/codex.exe` where available (no separate CLI
+install) to start its own short-lived stdio app-server, create/name an empty read-only internal executor
+(`approvalPolicy: 'never'`, `sandbox: 'read-only'`), unsubscribe and close unconditionally. It executes no task
+or turn and repairs no config, requirements, accounts or permissions. Manual controls are
+`clawo desktop bootstrap-executor [--force]`, authenticated `POST /codex-desktop/bootstrap-executor`, Dashboard
+**Initialize Relay executor**, and `clawo desktop set-executor <threadId>`. `--force` does not override explicit
+executor environment precedence. No new MCP tool is added: this fork has 103 total tools (89 upstream + 14 Desktop), with the Desktop tools grouped under `@codex-desktop`.
+
+Disable automatic initialization with `CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1` or
+`CLAWO_CODEX_DESKTOP_AUTO_BOOTSTRAP=0`; a missing executor then gives `RELAY_THREAD_UNCONFIGURED`. Bootstrap
+failures are errors, never a reason to borrow an unrelated thread. Pipe connection/reconnection is automatic;
+no bridge installation/account pairing is required. New task threads require an exact saved-project/cwd match
+unless `desktopProjectless` is explicit. Bootstrap's read-only executor does not enforce read-only native tasks.
+Use the [Desktop setup and limits](./multi-engine.md#native-codex-desktop-engine-codex-desktop) and
+[tool parameters](./tools.md#codex-desktop-14).
+
+Native text/thread/project/model/quota/PR-attachment operations are genuine; native interrupt, approvals
+responses, steering, rollback, goal mutations, Plan, structured output, compaction and per-session MCP reload
+are not exposed. Prompt file/image paths are `prompt-file-reference`, not native images. Desktop goals are
+clawo-managed, distinct from read-only native goal state. Configured Skills/plugins/MCP metadata is not proof
+of active runtime state; usage unavailable from native evidence is unknown, not zero.
 
 A `tools/call` returns the tool's result as text content blocks. A tool that throws, or a name that is not advertised, comes back as a result with `isError: true` and the message as text.
 
@@ -269,15 +308,19 @@ Hosts deliberately do not forward your full shell environment to MCP subprocesse
 | `GEMINI_API_KEY`             | Multi-model proxy (Gemini models)                                          |
 | `GATEWAY_URL`, `GATEWAY_KEY` | Routing through an OpenClaw / Anthropic-style gateway                      |
 | `CLAWO_MCP_TOOLS`            | Comma-separated tool names and toolsets; unlisted tools are not advertised |
-| `CLAWO_NO_EMBEDDED_SERVER`   | `1` suppresses port 18796 binding. `clawo-mcp` sets it when it is unset    |
+| `CLAWO_API_URL` | Authenticated shared Claw server URL; default `http://127.0.0.1:18796`. An explicit unavailable endpoint fails rather than starting another manager. |
+| `CLAWO_AUTH_TOKEN`, `OPENCLAW_SERVER_TOKEN` | Shared control-server bearer token; otherwise read `~/.openclaw/server-token`. |
+| `CLAWO_MCP_STANDALONE` | `1` selects legacy isolated in-process mode, without HTTP discovery/binding. |
+| `CLAWO_CODEX_DESKTOP_EXECUTOR_THREAD`, `CODEX_RELAY_ID` | Explicit dedicated native Desktop executor; may instead be configured with `clawo desktop set-executor`. |
+| `CLAWO_NO_EMBEDDED_SERVER` | Plugin-specific suppression of its automatic HTTP server; not normal MCP's shared-mode selector. |
 
-The engines themselves (`claude`, `codex`, `agy`, `grok`, `opencode`, and any ACP agent you start with `engine: 'acp'`, such as `kimi` or `dsh`) must also be installed and authenticated on the host machine — `clawo-mcp` spawns them as subprocesses, it does not bundle them.
+The engines themselves (`claude`, `codex`, `agy`, `grok`, `opencode`, and any ACP agent you start with `engine: 'acp'`, such as `kimi` or `dsh`) must also be installed and authenticated on the host machine — the shared manager spawns them as subprocesses, it does not bundle them. The `codex-desktop` exception needs the running Windows Codex app and its login, with a dedicated executor reused or initialized. A one-time short-lived app-server may create only an empty read-only executor using the bundled Store binary where available; it never executes tasks/turns, and no separate CLI install is needed then.
 
 ---
 
 ## Tool filtering
 
-89 tools is a lot for a small context window. Reduce noise either at the host level (most hosts have an `include` / `exclude` filter — see Hermes example above) or at the server level via `CLAWO_MCP_TOOLS`:
+A set of 103 tools is a lot for a small context window. Reduce noise either at the host level (most hosts have an `include` / `exclude` filter — see Hermes example above) or at the server level via `CLAWO_MCP_TOOLS`:
 
 ```bash
 CLAWO_MCP_TOOLS="session_start,session_send,session_stop,council_start,council_status" clawo-mcp
@@ -292,13 +335,19 @@ Both are valid; host-level filtering keeps the config in one place, server-level
 | `@core`       | `session_start`, `session_send`, `session_handoff`, `session_stop`, `session_list`, `sessions_overview`, `coding_session_status`, `session_grep`, `session_compact`, `session_update_tools`, `session_switch_model`, `session_command`, `engine_quota`, `engine_capabilities`, `session_aside`, `session_rewind` |
 | `@modes`      | `fanout_*`, `workflow_*`, `verify_run`, `council_*`, `ultraplan_*`, `ultrareview_*`                                                                                                                                                                                                                              |
 | `@messaging`  | `msg_send`, `msg_inbox`, `msg_who`, `session_send_to`, `session_inbox`, `session_deliver_inbox`, `team_list`, `team_send`                                                                                                                                                                                        |
-| `@codex-app`  | `codex_*`: codex-app's goal and thread tools, `codex_resume` and `codex_review`                                                                                                                                                                                                                                  |
+| `@codex-desktop` | All 14 `codex_desktop_*` tools: native Desktop status, projects, threads, models, import, read, rename, open, submit, wait, respond, attachments, goal and inspect. |
+| `@codex-app`  | The 13 non-Desktop Codex tools: codex-app's goal and thread tools, `codex_resume` and `codex_review` (excludes `codex_desktop_*`)                                                                                                                                                                                                                                  |
 | `@claude-cli` | `claude_goal_*`, `claude_agents_list`, `plugin_details`, `project_purge`, `coding_agents_list`                                                                                                                                                                                                                   |
 | `@autoloop`   | `autoloop_*`                                                                                                                                                                                                                                                                                                     |
 | `@ultraapp`   | `ultraapp_*`                                                                                                                                                                                                                                                                                                     |
 | `@all`        | every tool                                                                                                                                                                                                                                                                                                       |
 
 Unset or blank, the server serves every tool; a value of separators only (`,`) serves none and warns, so an allowlist built from an empty list does not expose everything. Each entry that names neither a tool nor a toolset gets a warning on stderr, even when the rest of the list matches, so a misspelt name does not drop a tool silently.
+
+For native Codex Desktop plus the core session controls, use `CLAWO_MCP_TOOLS="@core,@codex-desktop"`.
+`@codex-desktop` alone exposes only the 14 Desktop tools; it does not include `session_start` / `session_send`.
+Toolsets combine with individual tool names, and `@all` includes all 103 canonical tools. This is the Desktop
+fork's extra toolset, not a claim that upstream npm includes the Desktop engine.
 
 A reasonable minimum set for "let the model drive a single Claude Code session":
 
@@ -325,6 +374,21 @@ For "let the model commission an ultrareview before merging":
 | `openWorldHint`                   | `session_start`, `session_send`, `session_handoff`, `team_send`, `session_send_to`, `session_deliver_inbox`, `msg_send`, `council_start`, `council_inject`, `ultraplan_start`, `ultrareview_start`, `autoloop_start`, `autoloop_chat`, `autoloop_resume`, `codex_resume`, `codex_review`, `codex_goal_set`, `codex_goal_resume`, `session_compact`, `session_command`, `session_aside`, `claude_goal_set`, `codex_steer`, `fanout_start`, `workflow_start`, `workflow_resume`, `workflow_approve`, `verify_run`, `ultraapp_new`, `ultraapp_answer`, `ultraapp_add_file`, `ultraapp_spec_edit`, `ultraapp_build_start`, `ultraapp_feedback` |
 | none                              | `msg_inbox`, `autoloop_reset_agent`, `autoloop_rebind_role`, `codex_goal_pause`, `codex_goal_clear`, `session_update_tools`, `session_switch_model`, `claude_goal_clear`, `codex_fork`, `workflow_steer`, `workflow_forum`, `ultraapp_start_container`                                                                                                                                                                                                                                                                                                                                                                                     |
 
+Desktop tools have explicit hints (these override the broad groups above):
+
+| Desktop tools | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
+| --- | --- | --- | --- | --- |
+| `codex_desktop_status`, `codex_desktop_projects`, `codex_desktop_threads`, `codex_desktop_models`, `codex_desktop_read`, `codex_desktop_wait`, `codex_desktop_inspect` | true | default | true | false |
+| `codex_desktop_import` | false | false | false | false |
+| `codex_desktop_rename`, `codex_desktop_open`, `codex_desktop_respond` | false | false | true | false |
+| `codex_desktop_submit` | false | false | false | true |
+| `codex_desktop_attachments` | false | default | false | false |
+| `codex_desktop_goal` | false | default | false | true |
+
+A submit with `requestId` has durable idempotency for that request, but the tool permits calls without it and
+therefore is not advertised as generally idempotent. `respond` may open UI for a person; it cannot approve,
+reject or answer a native interaction itself.
+
 Every registered tool has an entry. A hint that is not set takes the MCP default — not read-only, destructive, open-world — so the tools in the last row are advertised at the defaults, and so is each unset hint in the other rows.
 
 ---
@@ -350,7 +414,7 @@ Every registered tool has an entry. A hint that is not set takes the MCP default
 
 **Port 18796 in use error**
 
-- `clawo-mcp` does not bind it; this is only reachable via the OpenClaw plugin path or `clawo serve`. If you see this, something else (a stale `clawo` or an OpenClaw gateway) is running. `lsof -i :18796`.
+- Normal MCP reuses an authenticated Claw listener, or binds the default shared server when absent. An unrelated service or an authentication refusal is an error, not a reason to bypass authentication or run a competing manager. Check the configured `CLAWO_API_URL` and server token. Use `CLAWO_MCP_STANDALONE=1` only when intentional isolation is wanted.
 
 ---
 

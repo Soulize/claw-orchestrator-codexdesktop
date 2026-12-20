@@ -2,7 +2,7 @@
 
 The dashboard is a single-page HTML app served by the orchestrator's embedded
 HTTP server. It lets you **launch and observe** Council sessions, Autoloop
-runs and Forge (Ultraapp) builds, and browse durable workflow runs, from a
+runs and Forge (Ultraapp) builds, browse durable workflow runs, and manage native Codex Desktop threads, from a
 browser — no CLI, no webchat, no plugin tool calls needed.
 
 URL: `http://127.0.0.1:18796/dash` (or `/dashboard`) locally, or whatever public
@@ -16,6 +16,7 @@ path-based reverse proxy, e.g. `https://<your-host>/dash`).
 | Autoloop | `SessionManager.autoloopStart()` | `POST /autoloop/new` |
 | Council  | `SessionManager.councilStart()`  | `POST /council/new`  |
 | Forge    | `UltraappManager.createRun()`    | `POST /ultraapp/new` |
+| Desktop | Shared SessionManager's native Desktop operations | Native thread create/import (see below) |
 | Runs     | `GET /workflow/list`             | — (view only)        |
 
 Autoloop, Council and Forge each have a `+ New` button in the sidebar; Runs is
@@ -36,6 +37,46 @@ across every engine, refreshed every 30 seconds.
 
 Every run opened in the Autoloop, Council or Runs tab also shows its forum in a
 [Forum pane](#forum-pane).
+
+## Desktop tab
+
+The **Desktop** tab uses the same authenticated control-server SessionManager as the CLI and normal MCP
+mode, rather than creating a second Desktop runtime. It browses native Codex projects/threads, imports an
+existing thread into a managed association, opens/renames threads, submits text and follows native activity.
+Persisted associations are restored after the server restarts. Explicit standalone MCP mode remains isolated.
+
+Desktop requires the running Windows Microsoft Store Codex app. It reuses an explicitly configured dedicated
+executor, or automatically initializes one on the first native `tools/call` **after native connection is
+verified**. Merely connecting, listing tools or viewing status never spawns initialization. The tab's
+**Initialize Relay executor** control also starts setup explicitly; the CLI equivalent is
+`clawo desktop bootstrap-executor [--force]`, and the authenticated endpoint is
+`POST /codex-desktop/bootstrap-executor`. `--force` creates a fresh executor but does not override explicit
+executor environment precedence. Manual `clawo desktop set-executor <threadId>` selection remains available.
+
+Initialization is a narrow exception to native-only execution: the Store app's bundled `resources/codex.exe`,
+when available, runs its own short-lived stdio app-server only to create/name an empty internal executor with
+`approvalPolicy: 'never'` and `sandbox: 'read-only'`, then unsubscribes and closes unconditionally. It executes
+no task or turn, installs no bridge, pairs no account and repairs no config/requirements/account/permissions.
+Actual tasks remain native. No separate CLI install is needed when the bundled binary is available.
+
+Set `CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1` or `CLAWO_CODEX_DESKTOP_AUTO_BOOTSTRAP=0` to disable automatic setup;
+without an executor then, the tab reports `RELAY_THREAD_UNCONFIGURED`. Bootstrap failures are surfaced, never
+hidden by selecting an unrelated user thread. Pipe discovery/connect/reconnect and optional normal app
+activation need no manual relay script. New task threads must use a saved native project with an exact `cwd`
+match; projectless creation is explicit, never a fallback to an unrelated project. The bootstrap executor's
+read-only sandbox does not establish read-only enforcement for native task sessions.
+
+Monitoring is bidirectional: app-originated user turns, tool activity, subagents, models, token/context figures
+and completion are observed too. A delivery receipt distinguishes submitted/running/completed/unconfirmed;
+opening the native UI or ending a bounded wait does not prove completion or native cancellation. Missing usage
+is unknown, not measured zero. Native goal state is a read-only snapshot, separate from clawo-managed goals.
+
+Controls must respect the [Desktop capability boundary](./multi-engine.md#desktop-capability-boundary):
+native text turns/read/send/fork/rename/open, models/efforts, quota, projects/worktrees and PR attachments are
+supported. Native interrupt, approvals responses, steering, rollback, goal mutations, Plan, structured output,
+compaction and per-session MCP reload are not exposed. Prompt file/image paths are text references, not native
+image attachments. Plan/JSON/compact have clawo fallbacks; aside/read-only do not. Skills/plugins/MCP panels show
+provenance-labelled **configured metadata**, not authoritative loaded/connected runtime status.
 
 ## Forum pane
 

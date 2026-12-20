@@ -893,6 +893,7 @@ export function nativeThreadIsLive(
   switch (engine) {
     case 'codex':
     case 'codex-app':
+    case 'codex-desktop':
       return !!stats.codexThreadId;
     case 'agy':
       return !!stats.agyConversationId;

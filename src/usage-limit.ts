@@ -256,7 +256,7 @@ export function classifyUsageLimit(engine: EngineType, failure: TurnFailure): Us
     if (event.api_error_status === 429) return make(usageLimitKind(said) ?? 'rate', said, resets(at, said));
   }
 
-  if (engine === 'codex-app') {
+  if (engine === 'codex-app' || engine === 'codex-desktop') {
     const last = (failure.session as CodexAppSignal | undefined)?.lastError;
     const fresh = !!last && (failure.since === undefined || !last.at || Date.parse(last.at) >= failure.since - 1000);
     if (fresh && last?.code && CODEX_LIMIT_CODES.has(last.code)) {

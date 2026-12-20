@@ -44,6 +44,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { defaultEngine } from '../clawo-config.js';
+import { getCodexDesktopRelay } from '../codex-desktop-relay.js';
 import { SESSION_START_PROPERTIES } from '../session-params.js';
 import type { EngineType } from '../types.js';
 import { sanitizeCwd } from '../validation.js';
@@ -158,11 +159,12 @@ const IMAGE_EXT_MEDIA: Record<string, string> = {
 };
 const TEXT_MEDIA = new Set(['text/plain', 'text/markdown', 'application/json']);
 
-/** The engines the card offers as skills, with the binary each one runs. */
-const SKILL_ENGINES: Array<{ engine: EngineType; label: string; bin: string; binEnv: string }> = [
+/** The engines the card offers as skills; Desktop uses relay metadata, not a CLI binary. */
+const SKILL_ENGINES: Array<{ engine: EngineType; label: string; bin?: string; binEnv?: string }> = [
   { engine: 'claude', label: 'Claude Code', bin: 'claude', binEnv: 'CLAUDE_BIN' },
   { engine: 'codex', label: 'Codex', bin: 'codex', binEnv: 'CODEX_BIN' },
   { engine: 'codex-app', label: 'Codex app-server', bin: 'codex', binEnv: 'CODEX_BIN' },
+  { engine: 'codex-desktop', label: 'Codex Desktop' },
   { engine: 'agy', label: 'Antigravity', bin: 'agy', binEnv: 'AGY_BIN' },
   { engine: 'grok', label: 'Grok Build', bin: 'grok', binEnv: 'GROK_BIN' },
   { engine: 'cursor', label: 'Cursor', bin: 'cursor-agent', binEnv: 'CURSOR_BIN' },
@@ -193,10 +195,21 @@ function runnable(bin: string): boolean {
   return (process.env.PATH ?? '').split(path.delimiter).some((dir) => dir && ok(path.join(dir, bin)));
 }
 
-/** The skill engines whose binary is installed, checked at most once a minute. */
+/**
+ * The configured Desktop relay and installed CLI engines, checked at most once
+ * a minute. Desktop metadata is local only: it does not connect to the app or
+ * claim the relay is online, and never requires an independent codex binary.
+ */
 export function installedSkillEngines(now = Date.now()): EngineType[] {
   if (installedCache && now - installedCache.at < 60_000) return installedCache.engines;
-  const engines = SKILL_ENGINES.filter((e) => runnable(process.env[e.binEnv] || e.bin)).map((e) => e.engine);
+  const engines = SKILL_ENGINES.filter((e) => {
+    if (e.engine === 'codex-desktop') {
+      if (process.platform !== 'win32') return false;
+      const state = getCodexDesktopRelay().status();
+      return state.configured === true;
+    }
+    return !!e.bin && runnable((e.binEnv && process.env[e.binEnv]) || e.bin);
+  }).map((e) => e.engine);
   installedCache = { at: now, engines };
   return engines;
 }

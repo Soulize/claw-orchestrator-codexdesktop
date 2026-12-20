@@ -56,6 +56,7 @@ export const ENGINE_TYPES = [
   'claude',
   'codex',
   'codex-app',
+  'codex-desktop',
   'gemini',
   'agy',
   'cursor',
@@ -121,6 +122,7 @@ export interface AgentBinding {
  * `persistent-*-session.ts` (`CODEX_BIN || 'codex'` and friends). Not derivable
  * from ENGINE_TYPES: `codex-app` runs the `codex` binary and `cursor` runs
  * `cursor-agent`. `custom` names its own and so cannot appear here.
+ * `codex-desktop` owns no subprocess: the user's Desktop app must never be reaped.
  *
  * Kept as one list because orphan reaping matches a live process against it, and
  * a name missing from that match is a CLI that survives a crash forever: `grok`
@@ -163,6 +165,7 @@ export function engineHasNativeConversation(
     case 'claude':
     case 'codex':
     case 'codex-app':
+    case 'codex-desktop':
     case 'agy':
     case 'opencode':
     case 'cursor':
@@ -776,6 +779,16 @@ export interface SessionConfig {
   codexConfig?: Record<string, string | number | boolean>;
   /** Codex: features to turn on or off for the session (`--enable` / `--disable`). */
   codexFeatures?: { enable?: string[]; disable?: string[] };
+  /** Codex Desktop: an existing Desktop project to attach a new thread to. */
+  desktopProjectId?: string;
+  /** Codex Desktop: the title of a new thread in the app. */
+  desktopThreadTitle?: string;
+  /** Codex Desktop: open the thread in the app when creating or resuming it. */
+  desktopOpenInApp?: boolean;
+  /** Codex Desktop: create a thread without attaching it to a project. */
+  desktopProjectless?: boolean;
+  /** Codex Desktop: the app's display name for the thread's working directory. */
+  desktopDirectoryName?: string;
   /** `codex` only: do not load the execpolicy `.rules` files (`--ignore-rules`); the app-server has no such flag, so `codex-app` refuses it. */
   ignoreRules?: boolean;
   /**
@@ -1026,6 +1039,10 @@ export interface SessionInfo {
   model?: string;
   /** The model the engine says it runs, when it says (Cursor's `auto`, grok's model); `model` is what was configured. */
   reportedModel?: string;
+  /** Codex Desktop: the app-reported state of this thread, when available. */
+  desktopState?: Record<string, unknown>;
+  /** The engine's own version when reported without a separate CLI version probe. */
+  engineVersion?: string;
   paused: boolean;
   stats: SessionStats;
   /** Cumulative USD spent by this session, as reported by the engine's cost model. */

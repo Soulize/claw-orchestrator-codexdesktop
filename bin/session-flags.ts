@@ -231,7 +231,16 @@ export function sessionBody(opts: Record<string, unknown>): Record<string, unkno
 
 // ─── Engine shorthands ──────────────────────────────────────────────────────
 
-export const ENGINE_SHORTHANDS = ['claude', 'codex', 'codex-app', 'agy', 'grok', 'opencode', 'cursor'] as const;
+export const ENGINE_SHORTHANDS = [
+  'claude',
+  'codex',
+  'codex-app',
+  'codex-desktop',
+  'agy',
+  'grok',
+  'opencode',
+  'cursor',
+] as const;
 
 /** `--claude`, `--codex`, … `--acp <preset>`, `--a2a <preset|url>`, `--custom <preset>`, beside `-e`. */
 export function addEngineFlags(cmd: Command, what = 'Run on'): Command {

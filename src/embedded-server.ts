@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import * as crypto from 'node:crypto';
 import { SessionManager } from './session-manager.js';
+import { createConsoleLogger, type Logger } from './logger.js';
 import { sanitizeCwd, validateRegex } from './validation.js';
 import { resolveSecretRefs } from './kernel/secrets.js';
 import { runIsDetached, summarize, type RunSummary } from './kernel/store.js';
@@ -124,6 +125,14 @@ const READ_ROUTES = new Set([
   '/dash',
   '/dash/',
   '/session/list',
+  '/sessions/overview',
+  '/sessions/events',
+  '/codex-desktop/status',
+  '/codex-desktop/projects',
+  '/codex-desktop/threads',
+  '/codex-desktop/models',
+  '/codex-desktop/read',
+  '/codex-desktop/inspect',
   '/session/status',
   '/session/grep',
   '/session/cost',
@@ -169,6 +178,7 @@ function isA2aRpcPath(path: string): boolean {
 }
 
 export interface EmbeddedServerOptions {
+  logger?: Pick<Logger, 'info' | 'warn' | 'error'>;
   messaging?: {
     /**
      * The forums whose A2A door the server opens (`/a2a/forums/<forum>`):
@@ -331,8 +341,8 @@ export function parseRequestTarget(target: string | undefined, port: number): UR
 }
 
 /** Fail one request that threw outside a route's own handling, and keep serving. */
-function failRequest(res: http.ServerResponse, err: unknown): void {
-  console.warn(`[embedded-server] request failed: ${boundedErrorReason(err)}`);
+function failRequest(res: http.ServerResponse, err: unknown, logger: Pick<Logger, 'warn'> = console): void {
+  logger.warn(`[embedded-server] request failed: ${boundedErrorReason(err)}`);
   try {
     if (res.headersSent) {
       res.destroy();
@@ -405,7 +415,10 @@ export class EmbeddedServer {
     this.tools = tools;
   }
 
+  private readonly logger: Pick<Logger, 'info' | 'warn' | 'error'>;
+
   constructor(manager: SessionManager, port?: number, host?: string, options: EmbeddedServerOptions = {}) {
+    this.logger = options.logger ?? createConsoleLogger();
     this.manager = manager;
     this.port = port || DEFAULT_SERVER_PORT;
     this.host = host || process.env.OPENCLAW_SERVER_HOST || '127.0.0.1';
@@ -486,7 +499,7 @@ export class EmbeddedServer {
       if (!fs.existsSync(tokenDir)) fs.mkdirSync(tokenDir, { recursive: true });
       fs.writeFileSync(path.join(tokenDir, 'server-token'), token, { mode: 0o600 });
     } catch (err) {
-      console.warn(`[embedded-server] failed to write server-token file: ${(err as Error).message}`);
+      this.logger.warn(`[embedded-server] failed to write server-token file: ${(err as Error).message}`);
     }
   }
 
@@ -509,7 +522,7 @@ export class EmbeddedServer {
     const envToken = process.env.OPENCLAW_SERVER_TOKEN;
     if (envToken === 'disabled') {
       this.authToken = null;
-      console.warn(
+      this.logger.warn(
         '[embedded-server] OPENCLAW_SERVER_TOKEN=disabled — authentication is OFF. ' +
           'All endpoints are reachable to any process that can connect; only loopback Host names and origins are served. ' +
           'Only safe on a trusted single-user host.',
@@ -547,7 +560,7 @@ export class EmbeddedServer {
         try {
           this.handleRequest(req, res);
         } catch (err) {
-          failRequest(res, err);
+          failRequest(res, err, this.logger);
         }
       });
 
@@ -561,7 +574,7 @@ export class EmbeddedServer {
         }
         if (err.code === 'EADDRINUSE') {
           // Port already in use — another instance running, skip
-          console.log(`[embedded-server] Port ${this.port} in use, skipping (another instance running)`);
+          this.logger.info(`[embedded-server] Port ${this.port} in use, skipping (another instance running)`);
           this.server = null;
           resolve(0);
         } else {
@@ -585,22 +598,25 @@ export class EmbeddedServer {
           const tokenFile = ownsFile
             ? path.join(os.homedir(), '.openclaw', 'server-token')
             : 'none (token from OPENCLAW_SERVER_TOKEN)';
-          console.log(`[embedded-server] Listening on http://${this.host}:${this.port} (auth enabled)`);
-          console.log(`[embedded-server] Token file: ${tokenFile}`);
-          // Only print the token-bearing convenience URL to an interactive TTY.
-          // When stdout is captured (launchd, journald, log files, CI) the token
-          // must NOT land in logs — direct the operator to the 0600 token file.
-          if (process.stdout.isTTY) {
-            console.log(
-              `[embedded-server] Dashboard:  http://${this.host}:${this.port}/dashboard?token=${this.authToken}`,
-            );
-          } else {
-            console.log(
-              `[embedded-server] Dashboard:  http://${this.host}:${this.port}/dashboard  (token in ${tokenFile})`,
-            );
-          }
+          this.logger.info(`[embedded-server] Listening on http://${this.host}:${this.port} (auth enabled)`);
+          this.logger.info(`[embedded-server] Token file: ${tokenFile}`);
+          // A custom logger may write into protocol output or persistent logs,
+          // even in a TTY. Never hand it a token-bearing convenience URL.
+          this.logger.info(
+            `[embedded-server] Dashboard:  http://${this.host}:${this.port}/dashboard  (token in ${tokenFile})`,
+          );
         } else {
-          console.log(`[embedded-server] Listening on http://${this.host}:${this.port} (AUTH DISABLED)`);
+          this.logger.info(`[embedded-server] Listening on http://${this.host}:${this.port} (AUTH DISABLED)`);
+        }
+        if (
+          !process.env.VITEST &&
+          !process.env.CLAWO_NO_DESKTOP_AUTORESTORE &&
+          typeof this.manager.restorePersistedDesktopSessions === 'function'
+        ) {
+          // Reattach saved native threads only; this never replays their tasks.
+          void this.manager.restorePersistedDesktopSessions().catch((error: unknown) => {
+            this.logger.warn(`[embedded-server] Desktop restore unavailable: ${boundedErrorReason(error)}`);
+          });
         }
         resolve(this.port);
       });
@@ -878,10 +894,10 @@ export class EmbeddedServer {
           res.end(JSON.stringify({ ok: false, error: 'Invalid JSON' }));
           return;
         }
-        this.route(path, parsed, url.searchParams, res, req.headers).catch((err) => failRequest(res, err));
+        this.route(path, parsed, url.searchParams, res, req.headers).catch((err) => failRequest(res, err, this.logger));
       });
     } else {
-      this.route(path, {}, url.searchParams, res, req.headers).catch((err) => failRequest(res, err));
+      this.route(path, {}, url.searchParams, res, req.headers).catch((err) => failRequest(res, err, this.logger));
     }
   }
 
@@ -960,7 +976,186 @@ export class EmbeddedServer {
       }
 
       if (path === '/session/list') {
-        json(200, { ok: true, sessions: this.manager.listSessions() });
+        json(200, {
+          ok: true,
+          sessions: this.manager.listSessions(),
+          persisted: this.manager.listPersistedSessions?.() ?? [],
+        });
+        return;
+      }
+
+      if (path === '/sessions/overview') {
+        json(200, { ok: true, ...this.manager.sessionsOverview() });
+        return;
+      }
+
+      if (path === '/sessions/events') {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+        const send = sseSender(res);
+        const unsubscribe = this.manager.onSessionEvent((event) => {
+          // Do not accumulate an unbounded queue for a slow dashboard. A client
+          // reconnects with a fresh overview rather than receiving stale events.
+          if (res.writableNeedDrain || res.writableLength > 1024 * 1024) {
+            res.destroy();
+            return;
+          }
+          send('session-event', event);
+        });
+        res.once('close', unsubscribe);
+        if (res.destroyed || res.writableEnded) unsubscribe();
+        else send('snapshot', this.manager.sessionsOverview());
+        return;
+      }
+
+      // ─── Codex Desktop control plane ──────────────────────────────
+      // GET options are selected explicitly: the authentication query token
+      // must never be forwarded to a native tool or reflected in its response.
+      const desktopOptions = (strings: string[], booleans: string[] = [], numbers: string[] = []) => {
+        const options: Record<string, unknown> = {};
+        for (const key of strings) {
+          const value = pick(key);
+          if (value !== undefined) options[key] = value;
+        }
+        for (const key of booleans) {
+          const value = body[key] ?? query.get(key);
+          if (value !== undefined && value !== null) options[key] = value === true || value === 'true';
+        }
+        for (const key of numbers) {
+          const value = body[key] ?? query.get(key);
+          if (value !== undefined && value !== null) options[key] = Number(value);
+        }
+        return options;
+      };
+      const desktopJson = (value: unknown) =>
+        json(200, {
+          ok: true,
+          ...(value && typeof value === 'object' && !Array.isArray(value) ? value : { result: value }),
+        });
+
+      if (path === '/codex-desktop/status') {
+        desktopJson(await this.manager.codexDesktopStatus());
+        return;
+      }
+      if (path === '/codex-desktop/projects') {
+        desktopJson(await this.manager.codexDesktopProjects());
+        return;
+      }
+      if (path === '/codex-desktop/models') {
+        json(200, { ok: true, models: await this.manager.codexDesktopModels() });
+        return;
+      }
+      if (path === '/codex-desktop/threads') {
+        desktopJson(
+          await this.manager.codexDesktopThreads(
+            desktopOptions(['mode', 'source', 'hostId', 'cursor', 'cwd', 'searchTerm'], ['archived'], ['limit']),
+          ),
+        );
+        return;
+      }
+      if (path === '/codex-desktop/read') {
+        desktopJson(
+          await this.manager.codexDesktopRead({
+            ...desktopOptions(['cursor', 'itemCursor'], ['includeOutputs', 'includeTurns'], ['turnLimit', 'itemLimit']),
+            target: pick('target') as string,
+          }),
+        );
+        return;
+      }
+      if (path === '/codex-desktop/inspect') {
+        desktopJson(await this.manager.codexDesktopInspect({ target: pick('target'), cwd: pick('cwd') }));
+        return;
+      }
+      if (path === '/codex-desktop/import') {
+        desktopJson(
+          await this.manager.codexDesktopImport({
+            threadId: body.threadId as string,
+            name: body.name as string | undefined,
+            cwd: body.cwd as string | undefined,
+          }),
+        );
+        return;
+      }
+      if (path === '/codex-desktop/open') {
+        desktopJson(await this.manager.codexDesktopOpen(body.target as string));
+        return;
+      }
+      if (path === '/codex-desktop/rename') {
+        desktopJson(await this.manager.codexDesktopRename(body.target as string, body.title as string));
+        return;
+      }
+      if (path === '/codex-desktop/submit') {
+        desktopJson(
+          await this.manager.codexDesktopSubmit(body.name as string, body.message as string, {
+            requestId: body.requestId as string | undefined,
+            model: body.model as string | undefined,
+            effort: body.effort as EffortLevel | undefined,
+            plan: body.plan as boolean | undefined,
+            timeout: body.timeout as number | undefined,
+            filePaths: body.filePaths as string[] | undefined,
+            imagePaths: body.imagePaths as string[] | undefined,
+          }),
+        );
+        return;
+      }
+      if (path === '/codex-desktop/wait') {
+        desktopJson(
+          await this.manager.codexDesktopWait({
+            deliveryId: body.deliveryId as string | undefined,
+            name: body.name as string | undefined,
+            timeout: body.timeout as number | undefined,
+          }),
+        );
+        return;
+      }
+      if (path === '/codex-desktop/respond') {
+        desktopJson(
+          await this.manager.codexDesktopRespond(body.name as string, {
+            action: body.action as Parameters<SessionManager['codexDesktopRespond']>[1]['action'],
+            text: body.text as string | undefined,
+            openInDesktop: body.openInDesktop as boolean | undefined,
+          }),
+        );
+        return;
+      }
+      if (path === '/codex-desktop/attachments') {
+        const { name, action, payload, ...flattened } = body;
+        const attachment =
+          payload && typeof payload === 'object' && !Array.isArray(payload) ? { ...flattened, ...payload } : flattened;
+        desktopJson(
+          await this.manager.codexDesktopAttachments(
+            name as string,
+            action as Parameters<SessionManager['codexDesktopAttachments']>[1],
+            attachment,
+          ),
+        );
+        return;
+      }
+      if (path === '/codex-desktop/goal') {
+        desktopJson(
+          await this.manager.codexDesktopGoal(body.name as string, {
+            action: body.action as Parameters<SessionManager['codexDesktopGoal']>[1]['action'],
+            objective: body.objective as string | undefined,
+            tokenBudget: body.tokenBudget as number | null | undefined,
+            requireConfirmation: body.requireConfirmation as boolean | undefined,
+          }),
+        );
+        return;
+      }
+      if (path === '/codex-desktop/restore') {
+        desktopJson(await this.manager.restorePersistedDesktopSessions(body.name as string | undefined));
+        return;
+      }
+      if (path === '/codex-desktop/set-executor') {
+        desktopJson(this.manager.codexDesktopSetExecutor(body.threadId as string));
+        return;
+      }
+      if (path === '/codex-desktop/bootstrap-executor') {
+        desktopJson(await this.manager.codexDesktopBootstrapExecutor({ force: body.force === true }));
         return;
       }
 
@@ -1953,7 +2148,7 @@ export class EmbeddedServer {
           // Late failures (planner errors, runner shutdown mid-dispatch) flow
           // to SSE as planner_error events; this catch only exists to keep
           // unhandled rejection from crashing the server.
-          console.warn(`[autoloop/${id}] chat dispatch failed: ${boundedErrorReason(err)}`);
+          this.logger.warn(`[autoloop/${id}] chat dispatch failed: ${boundedErrorReason(err)}`);
         });
         return;
       }

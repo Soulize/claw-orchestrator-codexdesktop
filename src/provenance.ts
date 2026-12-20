@@ -90,6 +90,8 @@ function readVersion(command: string, engine?: EngineType): VersionEntry {
  * whose wrapper does not say what it runs.
  */
 export function versionCommandOf(session: ISession, engine: EngineType, config: SessionConfig): string | undefined {
+  // Desktop is externally owned; its relay reports the app version, never a separate codex CLI.
+  if (engine === 'codex-desktop') return undefined;
   if (engine === 'custom') {
     if (typeof config.customEngine !== 'string') return undefined;
     const preset = resolveCustomEngine(config.customEngine);

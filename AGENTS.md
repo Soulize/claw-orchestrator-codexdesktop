@@ -12,7 +12,7 @@ MCP server, an ACP agent or an A2A agent, with first-class OpenClaw plugin suppo
 
 | File                                  | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/index.ts`                        | Plugin entry — registers all 89 canonical tools; also the SDK's export surface                                                                                                                                                                                                                                                                                                                                                              |
+| `src/index.ts`                        | Plugin entry — registers all 103 canonical tools; also the SDK's export surface                                                                                                                                                                                                                                                                                                                                                              |
 | `src/session-params.ts`               | The `session_start` parameters — one list, read by the MCP tool, the CLI's session flags and the defaults file                                                                                                                                                                                                                                                                                                                              |
 | `src/clawo-config.ts`                 | The defaults file (`~/.claw-orchestrator/config.json`): the default engine and per-engine session defaults, read on every session start                                                                                                                                                                                                                                                                                                     |
 | `src/session-manager.ts`              | Core orchestrator — session lifecycle, handoff, orchestrated sessions, delegation (its channels, delegated runs, notices), failover, background work, the live spend watch, modes (`ModeHost`), and the entry point of every mode (council, fan-out, ultraplan/ultrareview, autoloop, UltraApp, workflows, `verify_run`)                                                                                                                    |
@@ -147,14 +147,59 @@ MCP server, an ACP agent or an A2A agent, with first-class OpenClaw plugin suppo
 | `bin/session-flags.ts`                | The session flags of `clawo session-start`, built from `session-params.ts`, and the engine shorthands (`--codex`, `--agy`, …)                                                                                                                                                                                                                                                                                                               |
 | `bin/session-send-output.ts`          | `clawo session-send` output, plain and `--stream` (text on stdout, tool activity on stderr, `--json` one line per event)                                                                                                                                                                                                                                                                                                                    |
 | `bin/mcp-server.ts`                   | MCP stdio entry (`clawo-mcp`) — serves the tools `src/index.ts` registers                                                                                                                                                                                                                                                                                                                                                                   |
-| `src/mcp-toolsets.ts`                 | The toolsets `CLAWO_MCP_TOOLS` takes besides tool names (`@core`, `@modes`, `@messaging`, `@codex-app`, `@claude-cli`, `@autoloop`, `@ultraapp`, `@all`), every tool in exactly one                                                                                                                                                                                                                                                         |
+| `src/mcp-toolsets.ts`                 | The toolsets `CLAWO_MCP_TOOLS` takes besides tool names (`@core`, `@modes`, `@messaging`, `@codex-app`, `@codex-desktop`, `@claude-cli`, `@autoloop`, `@ultraapp`, `@all`), every tool in exactly one                                                                                                                                                                                                                                                         |
 | `src/mcp-progress.ts`                 | A tool's partial results (`session_send`: its turn) as MCP `notifications/progress` for a call that carries a `progressToken`                                                                                                                                                                                                                                                                                                               |
 | `bin/acp-server.ts`                   | ACP stdio entry (`clawo-acp` / `clawo acp`)                                                                                                                                                                                                                                                                                                                                                                                                 |
+
+### Native Codex Desktop
+
+- `src/codex-desktop-relay.ts` — native pipe connection/discovery, dedicated executor configuration and native tool calls.
+- `src/codex-desktop-bootstrap.ts` — one-time empty read-only executor creation via a short-lived app-server; never task/turn execution.
+- `src/codex-desktop-state.ts` — local read-only state/metadata, rollout monitoring and durable delivery receipts.
+- `src/persistent-codex-desktop-session.ts` — managed native thread session, observation, capability limits and clawo-managed goals.
+- `src/mcp-bridge-client.ts` — authenticated shared-manager discovery and non-replayed MCP tool dispatch.
+
+`codex-desktop` attaches to the running Windows Microsoft Store Codex application through the public-reference
+native `codex-app-tools` pipe. Actual tasks/turns run only through that native pipe: never run them on an
+independent app-server, install a bridge, pair an account, or borrow an unrelated user thread.
+
+A dedicated executor is reused from explicit `CLAWO_CODEX_DESKTOP_EXECUTOR_THREAD` / `CODEX_RELAY_ID`,
+`~/.claw-orchestrator/codex-desktop-relay.json`, or existing `~/.codex/native-relay.json`. If absent, the first
+native `tools/call`, **after a verified native pipe connection**, auto-bootstraps one by default. The narrow
+exception uses the Store app's bundled `resources/codex.exe` where available (no separate CLI installation),
+starts its own short-lived stdio app-server, creates/names an empty internal executor with
+`approvalPolicy: 'never'` and `sandbox: 'read-only'`, unsubscribes, and closes unconditionally. It must execute
+no task/turn and must not repair `config.toml`, requirements, accounts or permissions. `connect`, `listTools`
+and status are observational and never spawn the bootstrap process.
+
+Disable automatic bootstrap with `CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1` or
+`CLAWO_CODEX_DESKTOP_AUTO_BOOTSTRAP=0`. Manual controls are `clawo desktop bootstrap-executor [--force]`,
+`POST /codex-desktop/bootstrap-executor`, Dashboard **Initialize Relay executor**, and the existing
+`clawo desktop set-executor <threadId>`. `--force` recreates the executor but does not override explicit
+environment precedence. If no executor is available while bootstrap is disabled, report
+`RELAY_THREAD_UNCONFIGURED`; bootstrap failures remain actionable errors, not silent setup success. Saved
+projects must exactly match `cwd`; projectless creation still requires explicit `desktopProjectless`.
+
+Keep the native boundary honest: text turns/read/send/fork/rename/open, model efforts, quota, projects/worktrees
+and PR attachments are exposed; native interrupt, approvals responses, goal mutation, rollback, compaction, Plan,
+structured output and per-session MCP reload are not. Prompt `filePaths` / `imagePaths` are labelled
+`prompt-file-reference`, not native images (`images: false`); a follow-up message is not native steering
+(`midTurnSteering: false`). Claw-managed goals use `TurnGoalSession`, distinct from the read-only `nativeGoal`
+snapshot from goals SQLite. Plan/structured/compact have clawo fallbacks; aside and read-only are unsupported.
+Skills/plugins/MCP configuration metadata is not authoritative runtime status. Rollout monitoring includes
+external native user turns and subagents; unavailable usage must not be described as measured zero usage.
+
+MCP's normal mode and the Dashboard Desktop tab use the authenticated shared control server and the same
+SessionManager, restoring persisted Desktop associations; explicit standalone MCP flags retain isolated behavior.
+The five session fields are `desktopProjectId`, `desktopThreadTitle`, `desktopOpenInApp`, `desktopProjectless`
+and `desktopDirectoryName`. The 14 `codex_desktop_*` tools are documented in `skills/references/tools.md` and
+belong to the `@codex-desktop` MCP toolset, separate from `@codex-app`. This fork has 103 canonical tools
+(89 upstream + 14 Desktop); retain upstream messaging, modes and toolset behavior when merging.
 
 ## Development
 
 ```bash
-npm run build          # rm -rf dist && tsc && scripts/postbuild.mjs (dist/index.js shim, dashboard assets)
+npm run build          # portable Node rmSync cleanup, tsc, then scripts/postbuild.mjs (shim + dashboard assets)
 npm run lint           # ESLint (src/ and bin/)
 npm run format:check   # Prettier check (src/**/*.ts and bin/**/*.ts)
 npm run test           # Vitest unit tests (src/__tests__/)
@@ -311,7 +356,7 @@ grep -rEn '<personal-or-internal-string>' src configs skills bin scripts README.
 git log --all -p -S '<personal-or-internal-string>'                      # History
 ```
 
-The `build` script must clean `dist/` first (it does: `rm -rf dist && tsc && ...`).
+The `build` script must clean `dist/` first (using Node's portable `rmSync`, then `tsc` and postbuild).
 Without that, source-tree refactors leave stale paths in the tarball and ship
 content the new source already removed.
 

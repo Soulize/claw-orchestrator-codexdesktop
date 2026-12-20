@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import plugin from '../index.js';
+import plugin, { toolsFor } from '../index.js';
 import { SessionManager } from '../session-manager.js';
 
 interface RegisteredTool {
@@ -29,6 +29,178 @@ function collectTools(): { tools: Map<string, RegisteredTool>; stop: () => void 
   (plugin as unknown as { register: (api: unknown) => void }).register(fakeApi);
   return { tools, stop: () => stop() };
 }
+
+describe('Codex Desktop tool result contract', () => {
+  it('routes all fourteen Desktop tools through the host manager and normalizes their result', async () => {
+    const payload = { ok: true, desktop: { ownedBy: 'native-app' } };
+    const manager = {
+      codexDesktopStatus: vi.fn(async () => payload),
+      codexDesktopProjects: vi.fn(async () => payload),
+      codexDesktopThreads: vi.fn(async () => payload),
+      codexDesktopModels: vi.fn(async () => payload),
+      codexDesktopImport: vi.fn(async () => payload),
+      codexDesktopRead: vi.fn(async () => payload),
+      codexDesktopRename: vi.fn(async () => payload),
+      codexDesktopOpen: vi.fn(async () => payload),
+      codexDesktopSubmit: vi.fn(async () => payload),
+      codexDesktopWait: vi.fn(async () => payload),
+      codexDesktopRespond: vi.fn(async () => payload),
+      codexDesktopAttachments: vi.fn(async () => payload),
+      codexDesktopGoal: vi.fn(async () => payload),
+      codexDesktopInspect: vi.fn(async () => payload),
+    };
+    const cases: Array<{
+      tool: string;
+      method: keyof typeof manager;
+      params: Record<string, unknown>;
+      expected: unknown[];
+    }> = [
+      { tool: 'status', method: 'codexDesktopStatus', params: {}, expected: [] },
+      { tool: 'projects', method: 'codexDesktopProjects', params: {}, expected: [] },
+      {
+        tool: 'threads',
+        method: 'codexDesktopThreads',
+        params: { mode: 'all', source: 'desktop', hostId: 'host', archived: false, cursor: 'next', limit: 3 },
+        expected: [{ mode: 'all', source: 'desktop', hostId: 'host', archived: false, cursor: 'next', limit: 3 }],
+      },
+      { tool: 'models', method: 'codexDesktopModels', params: {}, expected: [] },
+      {
+        tool: 'import',
+        method: 'codexDesktopImport',
+        params: { threadId: 'thread', name: 'session', cwd: 'workspace' },
+        expected: [{ threadId: 'thread', name: 'session', cwd: 'workspace' }],
+      },
+      {
+        tool: 'read',
+        method: 'codexDesktopRead',
+        params: {
+          target: 'session',
+          cursor: 'turn',
+          itemCursor: 'item',
+          turnLimit: 2,
+          itemLimit: 4,
+          includeOutputs: true,
+        },
+        expected: [
+          { target: 'session', cursor: 'turn', itemCursor: 'item', turnLimit: 2, itemLimit: 4, includeOutputs: true },
+        ],
+      },
+      {
+        tool: 'rename',
+        method: 'codexDesktopRename',
+        params: { target: 'session', title: 'Title' },
+        expected: ['session', 'Title'],
+      },
+      { tool: 'open', method: 'codexDesktopOpen', params: { target: 'session' }, expected: ['session'] },
+      {
+        tool: 'submit',
+        method: 'codexDesktopSubmit',
+        params: {
+          name: 'session',
+          message: 'task',
+          requestId: 'request',
+          model: 'gpt-test',
+          effort: 'auto',
+          plan: true,
+          filePaths: ['note.txt'],
+          imagePaths: ['screen.png'],
+          timeout: 1000,
+        },
+        expected: [
+          'session',
+          'task',
+          {
+            requestId: 'request',
+            model: 'gpt-test',
+            effort: 'auto',
+            plan: true,
+            filePaths: ['note.txt'],
+            imagePaths: ['screen.png'],
+            timeout: 1000,
+          },
+        ],
+      },
+      {
+        tool: 'wait',
+        method: 'codexDesktopWait',
+        params: { deliveryId: 'delivery', timeout: 1000 },
+        expected: [{ deliveryId: 'delivery', timeout: 1000 }],
+      },
+      {
+        tool: 'respond',
+        method: 'codexDesktopRespond',
+        params: { name: 'session', action: 'answer', text: 'answer', openInDesktop: true },
+        expected: ['session', { action: 'answer', text: 'answer', openInDesktop: true }],
+      },
+      {
+        tool: 'attachments',
+        method: 'codexDesktopAttachments',
+        params: { name: 'session', action: 'create', payload: { attachment_type: 'file', path: 'note.txt' } },
+        expected: ['session', 'create', { attachment_type: 'file', path: 'note.txt' }],
+      },
+      {
+        tool: 'goal',
+        method: 'codexDesktopGoal',
+        params: { name: 'session', action: 'set', objective: 'Goal', tokenBudget: 500, requireConfirmation: true },
+        expected: ['session', { action: 'set', objective: 'Goal', tokenBudget: 500, requireConfirmation: true }],
+      },
+      {
+        tool: 'inspect',
+        method: 'codexDesktopInspect',
+        params: { target: 'session', cwd: 'workspace' },
+        expected: [{ target: 'session', cwd: 'workspace' }],
+      },
+    ];
+    const tools = toolsFor(manager as unknown as SessionManager);
+
+    expect(cases).toHaveLength(14);
+    for (const entry of cases) {
+      const result = (await tools
+        .get(`codex_desktop_${entry.tool}`)!
+        .execute('desktop-call', entry.params)) as AgentToolResult;
+      expect(manager[entry.method], entry.tool).toHaveBeenCalledExactlyOnceWith(...entry.expected);
+      expect(result.details, entry.tool).toBe(payload);
+      expect(JSON.parse(result.content[0].text), entry.tool).toEqual(payload);
+    }
+  });
+
+  it('preserves a Desktop manager refusal and never retries submission', async () => {
+    const error = new Error('Desktop submission is unconfirmed; inspect the receipt before retrying');
+    const submit = vi.fn(async () => {
+      throw error;
+    });
+    const tools = toolsFor({ codexDesktopSubmit: submit } as unknown as SessionManager);
+
+    await expect(
+      tools.get('codex_desktop_submit')!.execute('desktop-refusal', {
+        name: 'session',
+        message: 'task',
+        requestId: 'durable-request',
+      }),
+    ).rejects.toBe(error);
+    expect(submit).toHaveBeenCalledExactlyOnceWith('session', 'task', { requestId: 'durable-request' });
+  });
+
+  it('forwards the Codex resume transport without spawning an independent manager', async () => {
+    const resume = vi.fn(async () => ({ ok: true }));
+    const tools = toolsFor({ codexResume: resume } as unknown as SessionManager);
+
+    await tools.get('codex_resume')!.execute('desktop-resume', {
+      session_id: 'thread',
+      message: 'task',
+      engine: 'codex-desktop',
+    });
+    expect(resume).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'thread',
+      last: undefined,
+      engine: 'codex-desktop',
+      message: 'task',
+      cwd: undefined,
+      model: undefined,
+      timeout: undefined,
+    });
+  });
+});
 
 describe('OpenClaw tool result contract', () => {
   const registration = collectTools();
@@ -142,7 +314,7 @@ describe('OpenClaw tool result contract', () => {
   });
 
   it('registers only the namespaced Codex thread-listing tool', () => {
-    expect(registration.tools).toHaveLength(89);
+    expect(registration.tools).toHaveLength(103);
     expect(registration.tools.has('codex_thread_list')).toBe(true);
     expect(registration.tools.has('codex_threads')).toBe(false);
     expect(registration.tools.has('autoloop_resume')).toBe(true);

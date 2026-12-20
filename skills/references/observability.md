@@ -34,7 +34,7 @@ every engine passes through, not only through Claude Code's `--max-budget-usd`.
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ts`                                      | ISO timestamp of turn completion                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `session`                                 | SessionManager session name                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `engine`                                  | `claude` / `codex` / `codex-app` / `grok` / `cursor` / `opencode` / `agy` / `acp` / `custom`, or a legacy `gemini`                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `engine`                                  | `claude` / `codex` / `codex-app` / `codex-desktop` / `grok` / `cursor` / `opencode` / `agy` / `acp` / `custom`, or a legacy `gemini`                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `model`                                   | Configured model, or the engine's own reported model when none was set (Claude Code: the model named in its `init` event). A configured alias such as `opus[1m]` is recorded as the model the engine reports it resolved to. Absent when neither is known                                                                                                                                                                                                                                                                                                                                   |
 | `cwd`                                     | Working directory the turn ran in                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `turn`                                    | 1-based index of the send within the session, counted by the process that recorded it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -154,8 +154,9 @@ Raise maxBudgetUsd or start a new session to continue.
 ```
 
 The refusal is a typed `BudgetExceededError` carrying `session`, `engine`,
-`spentUsd` and `capUsd`, and it happens **before** the engine is spawned. A turn that
-passes the cap while it runs is stopped within about 15 seconds ([A turn in flight](#a-turn-in-flight)).
+`spentUsd` and `capUsd`, and it happens **before** the next turn is dispatched (or a CLI engine is spawned).
+A turn on an engine that supports interruption is stopped within about 15 seconds of passing the cap
+([A turn in flight](#a-turn-in-flight)); native Desktop observation cannot cancel the app-owned turn.
 
 Notes:
 
@@ -164,6 +165,9 @@ Notes:
   by up to what it spends between two readings, or all of it on an engine that reports
   nothing mid-turn. Size the cap accordingly.
 - A cap of `0` or a negative number means _unset_, not _refuse everything_.
+- On `codex-desktop`, a cap gates further clawo submissions/continuations using the available native usage.
+  It cannot interrupt an already running native turn or prevent work started directly in the app. Missing
+  usage is unknown, not evidence that no budget was spent; this is not a native app-wide hard spending limit.
 - Claude Code still receives `--max-budget-usd` as well: an in-CLI stop happens
   earlier and therefore costs less than an after-the-fact refusal. The CLI's cap counts
   a workflow's background agents too; when it stops them it says so on stderr with its
@@ -188,6 +192,11 @@ Notes:
   ([`workflow.md`](./workflow.md#native-goal-loops)).
 
 ### A turn in flight
+
+The interruption/process-tree behavior below applies to engines whose execution clawo can stop.
+`codex-desktop` is an app-owned exception: native interruption is not exposed, so neither the spend watch nor
+an observation timeout proves the native turn stopped. Desktop caps gate subsequent clawo work using the
+available usage evidence; they cannot enforce an app-wide hard cap or stop work started directly in the app.
 
 A cap checked only between turns would let one turn run past it for as long as it runs (an agy `/teamwork` runs
 for hours). So a turn that runs under a cap — its own session's, or that of a session it works for: a planner's
@@ -311,6 +320,7 @@ flagged `tokensEstimated: true`; the CLI marks those costs with a trailing `~`.
 | `claude`    | Engine-reported, including the **cost** (see below)                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `codex`     | Engine-reported. A thread taken up with `resumeSessionId` or a fork is billed from the totals its rollout already holds, its earlier sub-agents' included, so only the session's own turns count. A turn that ends with no `turn.completed` (interrupted, stopped at a cap, timed out, failed) is billed from the newest totals its rollout recorded, a lower bound the next completed turn brings up to date                                           |
 | `codex-app` | Engine-reported                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `codex-desktop` | Native rollout-reported, including external app turns and subagents when available; missing usage is unknown, not measured zero. Model/context evidence carries provenance; cost is registry-priced. |
 | `grok`      | Engine-reported — and so is the **cost**: this engine reports `total_cost_usd`, which the wrapper passes through instead of pricing tokens from the registry, so registry drift cannot affect a grok row                                                                                                                                                                                                                                                |
 | `acp`       | Agent-reported when the prompt response carries `usage`. Cost is the agent's own `usage_update` figure when it sends one in USD, else priced from the preset's `pricing`, else 0. Never estimated. When a background run reports back, an extension that reads the agent's own record of the session (`grok`: `grok usage <id>`) adds what it counts beyond what the stream reported — see [`multi-engine.md`](./multi-engine.md#acp-agents-engine-acp) |
 | `cursor`    | Engine-reported (`usage`: input without cache reads, which are added on top), else estimated; priced as the model Cursor reports                                                                                                                                                                                                                                                                                                                        |
@@ -331,6 +341,31 @@ How a `claude` row's cost is taken:
 - Proxy sessions (a non-Claude `model` with `baseUrl` set) use the registry
   estimate instead: the CLI believes it is running `opus` while another provider
   serves the tokens, so its own figure would be Opus list price.
+
+### Native Desktop monitoring
+
+`codex-desktop` reads the native app's rollout evidence bidirectionally: managed submissions and turns started
+by the user in Codex, native tool activity, completion, subagents, model identity, token totals and context
+occupancy. Restoring a managed thread association establishes a baseline so old history is not billed again.
+External/native turns remain distinguishable from the reply to a managed send; a subagent's result must not
+complete its parent's waiting receipt.
+
+- Token/context figures are native evidence when present, with provenance; cost uses registry pricing for the
+  model that actually ran. Subagent work is included without counting the same cumulative usage twice.
+- Missing token, context or model evidence is **unknown/unavailable**, not a measured zero, and a zero-valued
+  placeholder does not establish that no spend occurred. Do not interpret a disconnected monitor or a timed-out
+  wait as proof that the app stopped working or spending.
+- A Desktop delivery receipt separates dispatched/submitted/running/completed/failed/unconfirmed states. An
+  ambiguous native result is not a safe retry signal; reconnect and observe the receipt before considering
+  another submission. Native interrupt and mid-turn steer are not exposed.
+- Skills/plugins/MCP details read from local files are labelled configured metadata, not proof of active tools,
+  enabled plugins, an authenticated server or successful runtime MCP reload.
+- Native goal state read from goals SQLite is an observational `nativeGoal` snapshot. Clawo-managed goal state
+  comes from `TurnGoalSession`; neither should be presented as the other.
+
+Normal MCP, CLI and Dashboard Desktop views read the same authenticated control-server manager and persisted
+associations. Explicit standalone MCP mode is a separate manager, so its in-memory view is intentionally not
+the shared view. See [Desktop capability boundaries](./multi-engine.md#desktop-capability-boundary).
 
 ### What "input tokens" means is not the same on every engine
 
