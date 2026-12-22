@@ -59,8 +59,8 @@ import {
   type ClaudeInitLists,
 } from './claude-commands.js';
 import { registerQuotaReader } from './engine-quota.js';
-import { claudeMcpAllowRules, removeMcpConfigFile, writeClaudeMcpConfigFile } from './mcp-servers.js';
-import { DELEGATE_SERVER } from './delegation.js';
+import { claudeMcpAllowRules, removeMcpConfigFile, writeClaudeMcpConfigFile, type McpServers } from './mcp-servers.js';
+import { DELEGATE_SERVER, MEMBER_SERVER } from './delegation.js';
 import type { NativeModes } from './modes.js';
 import { TextJoiner } from './turn-stream.js';
 
@@ -248,6 +248,45 @@ function imageBlock(file: string): ImageBlock {
  * agents in a forked command (measured on 2.1.332) and only reads. A named
  * deep-research workflow is declared, not measured.
  */
+/**
+ * The tools a read-only swarm coordinator on Claude Code is denied. It runs `dontAsk`, where a tool an allow rule
+ * names runs whatever it does, so the tools that write (and the shell, which can) are denied outright. Reading,
+ * searching and the reply blocks it coordinates by are all it needs.
+ */
+export const READ_ONLY_COORDINATOR_DENIED: readonly string[] = ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
+
+/**
+ * The built-in tools a read-only swarm coordinator on Claude Code has, and the only ones (`--tools`, which leaves
+ * MCP tools alone and drops every other built-in — Agent, Workflow and the shell included; measured on 2.1.353).
+ * A deny list alone does not hold it: under `dontAsk` the user's and the project's allow rules, a subagent or a
+ * workflow would each run whatever it does.
+ */
+export const READ_ONLY_COORDINATOR_TOOLS: readonly string[] = ['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch'];
+
+/**
+ * `sandboxMode: 'workspace-write'` on Claude Code: its own OS sandbox (Seatbelt on macOS, bubblewrap on Linux),
+ * set through `--settings`. Measured on 2.1.353, headless: a command runs unasked inside it, a write outside the
+ * working directories (its temporary directory aside) fails with `Operation not permitted` even for a command an
+ * allow rule names, and the network is refused. No command escapes it (`allowUnsandboxedCommands`), and a session
+ * whose sandbox cannot start is refused rather than run without it (`failIfUnavailable`). It holds commands; the
+ * file tools are held by the permission mode (`acceptEdits` edits only in the working directories).
+ */
+export const CLAUDE_WORKSPACE_SANDBOX = {
+  enabled: true,
+  failIfUnavailable: true,
+  autoAllowBashIfSandboxed: true,
+  allowUnsandboxedCommands: false,
+} as const;
+
+/** clawo's own MCP servers on a session: the messaging tools, and delegation tools that start read-only agents. */
+const CLAWO_SERVERS: ReadonlySet<string> = new Set([DELEGATE_SERVER, MEMBER_SERVER]);
+
+/** The servers of `servers` that are clawo's own, or undefined when there are none. */
+function clawoServersOf(servers: McpServers | undefined): McpServers | undefined {
+  const own = Object.entries(servers ?? {}).filter(([name]) => CLAWO_SERVERS.has(name));
+  return own.length ? Object.fromEntries(own) : undefined;
+}
+
 export const CLAUDE_NATIVE_MODES: NativeModes = {
   workflow: {
     setting: 'ultracode',
@@ -569,7 +608,9 @@ export class PersistentClaudeSession extends EventEmitter implements ISession {
    */
   private buildSettingsArgs(): string[] {
     const injected: Record<string, unknown> = {};
-    if (this.options.ultracode) injected.ultracode = true;
+    // Not on a read-only coordinator, which has no Workflow tool to run one.
+    if (this.options.ultracode && !this._readOnlyCoordinator()) injected.ultracode = true;
+    if (this.options.sandboxMode === 'workspace-write') injected.sandbox = CLAUDE_WORKSPACE_SANDBOX;
     if (this.options.crossSessionInbound) injected.crossSessionInbound = this.options.crossSessionInbound;
     if (this.options.fastMode) injected.fastMode = true;
     if (this.options.outputStyle) injected.outputStyle = this.options.outputStyle;
@@ -672,8 +713,19 @@ export class PersistentClaudeSession extends EventEmitter implements ISession {
     // permissionMode the caller also passed, otherwise the DEFAULT engine
     // would accept the flag and still run write-enabled (acceptEdits) — a
     // silent no-op on the most likely call.
-    this._permissionMode =
-      this.options.sandboxMode === 'read-only' ? 'plan' : this.options.permissionMode || 'acceptEdits';
+    // A swarm's coordinator that reads only is the exception: plan mode tells the model to present a plan and
+    // wait for the user to approve it, and a coordinator acts by the blocks it writes (adding, briefing and
+    // landing workers), so in plan mode it waits for an approval nobody gives and the swarm stalls. It runs
+    // `dontAsk`, as an orchestrated session's planner does, with every tool that writes denied
+    // (`READ_ONLY_COORDINATOR_DENIED`).
+    // It is held to the read-only built-ins and clawo's own MCP server: under `dontAsk` a tool an allow rule names
+    // runs whatever it does.
+    const coordinator = this._readOnlyCoordinator();
+    this._permissionMode = coordinator
+      ? 'dontAsk'
+      : this.options.sandboxMode === 'read-only'
+        ? 'plan'
+        : this.options.permissionMode || 'acceptEdits';
     const args = [
       '-p',
       '--input-format',
@@ -690,7 +742,7 @@ export class PersistentClaudeSession extends EventEmitter implements ISession {
     // Model alias resolution
     if (this.options.model) {
       const resolved = this.resolveModel(this.options.model);
-      if (resolved !== this.options.model) this.options.model = resolved;
+      if (resolved !== this.options.model && !this._aliasOfCli(this.options.model)) this.options.model = resolved;
     }
 
     // Resume / fork
@@ -727,10 +779,13 @@ export class PersistentClaudeSession extends EventEmitter implements ISession {
     // Tool control
     const allowed = this._allowedTools();
     if (allowed.length) args.push('--allowed-tools', allowed.join(','));
-    if (this.options.disallowedTools?.length) args.push('--disallowed-tools', this.options.disallowedTools.join(','));
-    if (this.options.tools !== undefined && this.options.tools !== null) {
-      const t = Array.isArray(this.options.tools) ? this.options.tools.join(',') : this.options.tools;
-      args.push('--tools', t);
+    const disallowed = [
+      ...new Set([...(this.options.disallowedTools ?? []), ...(coordinator ? READ_ONLY_COORDINATOR_DENIED : [])]),
+    ];
+    if (disallowed.length) args.push('--disallowed-tools', disallowed.join(','));
+    const tools = coordinator ? this._coordinatorTools() : this.options.tools;
+    if (tools !== undefined && tools !== null) {
+      args.push('--tools', Array.isArray(tools) ? tools.join(',') : tools);
     }
 
     // System prompts
@@ -751,10 +806,11 @@ export class PersistentClaudeSession extends EventEmitter implements ISession {
     if (this.options.maxBudgetUsd) args.push('--max-budget-usd', String(this.options.maxBudgetUsd));
     if (this.options.autoCompactWindow != null) args.push('--autocompact', String(this.options.autoCompactWindow));
 
-    // Permissions. Never beside plan mode: Claude Code resolves the flag to
-    // bypassPermissions ahead of --permission-mode (2.1.332), so a read-only
-    // session would run with every permission bypassed.
-    if (this.options.dangerouslySkipPermissions && this._permissionMode !== 'plan') {
+    // Permissions. Never beside plan mode, nor on a session that reads only:
+    // Claude Code resolves the flag to bypassPermissions ahead of
+    // --permission-mode (2.1.332), so a read-only session would run with every
+    // permission bypassed.
+    if (this.options.dangerouslySkipPermissions && this._permissionMode !== 'plan' && !coordinator) {
       args.push('--dangerously-skip-permissions');
     }
 
@@ -819,18 +875,20 @@ export class PersistentClaudeSession extends EventEmitter implements ISession {
       if (fm) args.push('--fallback-model', fm);
     }
     if (this.options.jsonSchema) args.push('--json-schema', this.options.jsonSchema);
-    if (this.options.mcpConfig) {
+    if (this.options.mcpConfig && !coordinator) {
       const configs = Array.isArray(this.options.mcpConfig) ? this.options.mcpConfig : [this.options.mcpConfig];
       for (const c of configs) args.push('--mcp-config', c);
     }
     // The session's own servers, one more config file beside any given ones:
     // a file of the session's own, so a server's env and headers stay out of the process's arguments.
-    if (this.options.mcpServers) {
-      this._mcpConfigFile ??= writeClaudeMcpConfigFile(this.options.mcpServers);
+    // A read-only coordinator gets clawo's own server only, and none of the user's or the project's.
+    const servers = coordinator ? clawoServersOf(this.options.mcpServers) : this.options.mcpServers;
+    if (servers) {
+      this._mcpConfigFile ??= writeClaudeMcpConfigFile(servers);
       args.push('--mcp-config', this._mcpConfigFile);
     }
     // Only the servers of --mcp-config; with none given, no MCP servers at all.
-    if (this.options.strictMcpConfig) args.push('--strict-mcp-config');
+    if (this.options.strictMcpConfig || coordinator) args.push('--strict-mcp-config');
     // An empty list is passed as '' and loads no settings file; leaving the flag
     // out would load all three. Measured on 2.1.330 through the `initialize`
     // control request: with '' the user's MCP servers and plugin skills are gone.
@@ -1718,6 +1776,21 @@ export class PersistentClaudeSession extends EventEmitter implements ISession {
     }
   }
 
+  /** A swarm's coordinator that reads only: held by `dontAsk` and denied every writing tool, not by plan mode. */
+  private _readOnlyCoordinator(): boolean {
+    return (this.options.sandboxMode === 'read-only' || this.options.permissionMode === 'plan') && !!this.options.swarm;
+  }
+
+  /** A read-only coordinator's built-in tools: those of the session's own `tools` it may have, else all it may. */
+  private _coordinatorTools(): string[] {
+    const asked = this.options.tools;
+    const list =
+      asked == null || asked === 'default'
+        ? READ_ONLY_COORDINATOR_TOOLS
+        : (Array.isArray(asked) ? asked : asked.split(',')).map((t) => t.trim());
+    return list.filter((t) => READ_ONLY_COORDINATOR_TOOLS.includes(t));
+  }
+
   /**
    * The tools auto-approved at spawn. With ultracode on, the Workflow tool its
    * workflows run through is one of them, unless the caller denied it: under the
@@ -1725,6 +1798,12 @@ export class PersistentClaudeSession extends EventEmitter implements ISession {
    * and no workflow runs. Not in plan mode, which is a promise of no changes.
    */
   private _allowedTools(): string[] {
+    const denied = new Set(this.options.disallowedTools ?? []);
+    // A read-only coordinator: clawo's own tools, nothing a caller's rule would add.
+    if (this._readOnlyCoordinator()) {
+      const own = clawoServersOf(this.options.mcpServers);
+      return own ? claudeMcpAllowRules(own).filter((rule) => !denied.has(rule)) : [];
+    }
     const allowed = [...(this.options.allowedTools ?? [])];
     if (
       this.options.ultracode &&
@@ -1737,11 +1816,10 @@ export class PersistentClaudeSession extends EventEmitter implements ISession {
     // The session's MCP servers' tools: nobody is attached to approve one. Not
     // for an orchestrated session's planner under dontAsk, the mode that holds
     // it to reading: there an allowed MCP tool runs whether it writes or not.
-    // clawo's delegation tools are the exception: a planner's agents are read-only.
+    // clawo's own servers are the exception: a planner's agents are read-only, and its messages write nothing.
     const planner = !!this.options.executor && this._permissionMode === 'dontAsk';
-    const denied = new Set(this.options.disallowedTools ?? []);
     for (const rule of this.options.mcpServers ? claudeMcpAllowRules(this.options.mcpServers) : []) {
-      if (planner && rule !== `mcp__${DELEGATE_SERVER}`) continue;
+      if (planner && !CLAWO_SERVERS.has(rule.slice('mcp__'.length))) continue;
       if (!allowed.includes(rule) && !denied.has(rule)) allowed.push(rule);
     }
     return allowed;
@@ -1982,7 +2060,7 @@ export class PersistentClaudeSession extends EventEmitter implements ISession {
     if (this._realModel || (!isClaudeModel(model) && !claudeGatewayMode())) return false;
     const r = await this._control('set_model', { model: this._cliModel(model) });
     this.options.model = model;
-    this.options.resolvedModel = model;
+    this.options.resolvedModel = this.resolveModel(model);
     const reported = r && typeof r === 'object' ? (r as Record<string, unknown>).model : undefined;
     if (typeof reported === 'string' && reported) this._engineModel = reported;
     this._engineContextWindow = null;
@@ -2467,7 +2545,8 @@ export class PersistentClaudeSession extends EventEmitter implements ISession {
     const configured = this.options.model;
     const bare = configured?.replace(/\[1m\]$/i, '');
     const isAlias = !!bare && resolveAlias(bare) !== bare;
-    const model = (isAlias ? this._engineModel : undefined) || configured || this._engineModel;
+    // Before init has reported one, an alias reads as the registry's model for it.
+    const model = isAlias ? this._engineModel || resolveAlias(configured!) : configured || this._engineModel;
     const pricing = this._pricing(model);
     const nonCachedIn = Math.max(0, this.stats.tokensIn - this.stats.cachedTokens);
     return {
@@ -2483,6 +2562,16 @@ export class PersistentClaudeSession extends EventEmitter implements ISession {
       },
       totalUsd: this.stats.costUsd,
     };
+  }
+
+  /**
+   * Whether a model is an alias of the CLI's own (`opus`, `sonnet`, `haiku`, `fable`) with no override of the
+   * caller's. It goes to the CLI as named: which model it is moves with the CLI and the account, and handing over the
+   * registry's id kept `opus` sessions on Opus 5.5 after the CLI had moved to 5.6.
+   */
+  private _aliasOfCli(model: string): boolean {
+    if (this.options.modelOverrides?.[model]) return false;
+    return !/^claude-|\//.test(model) && resolveAlias(model).startsWith('claude-');
   }
 
   resolveModel(alias: string): string {

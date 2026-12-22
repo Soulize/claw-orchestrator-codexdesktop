@@ -747,6 +747,144 @@ describe('member spend', () => {
   });
 });
 
+describe("a turn on agy's own default", () => {
+  let home: string;
+  let savedHome: string | undefined;
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-default-'));
+    savedHome = process.env.HOME;
+    process.env.HOME = home;
+  });
+  afterEach(() => {
+    process.env.HOME = savedHome;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const transcriptOf = (model: string) => {
+    const file = path.join(
+      home,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      CONV,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    );
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const line = {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      model,
+      input_tokens: 1_000_000,
+      cache_read_tokens: 0,
+      output_tokens: 0,
+    };
+    fs.writeFileSync(file, JSON.stringify(line) + '\n');
+  };
+  // agy 1.6.1's stream names no model: its `init` carries none.
+  const usage = { input_tokens: 1_000_000, output_tokens: 0, cache_read_tokens: 0 };
+  const quietTurn = {
+    lines: [
+      { event: 'init', conversation_id: CONV, init: {} },
+      step(0, 'user_input'),
+      step(1, 'agent_response', usage),
+      result('ok', usage),
+    ],
+  };
+
+  it('is recorded and priced at the model its transcript says it ran on', async () => {
+    transcriptOf('gemini-4-hydrogen-high');
+    script(quietTurn);
+    const s = await started({ model: undefined });
+    const r = (await s.send('go', { waitForComplete: true })) as { event: Record<string, unknown> };
+    expect(r.event.model).toBe('gemini-4-hydrogen-high');
+    expect(s.getCost().model).toBe('gemini-4-hydrogen-high');
+    // 1M input tokens at Hydrogen's $1.5, not the fallback's rate.
+    expect(s.getStats().costUsd).toBeCloseTo(1.5, 6);
+  });
+
+  it('falls back to Gemini 4 Neon when no transcript says', async () => {
+    script(quietTurn);
+    const s = await started({ model: undefined });
+    await s.send('go', { waitForComplete: true });
+    expect(s.getCost().model).toBe('gemini-4-neon');
+    expect(s.getStats().costUsd).toBeCloseTo(3, 6);
+  });
+
+  /** The transcript's requests, one per step: [step, model, input tokens]. */
+  const transcriptWith = (requests: Array<[number, string, number]>) => {
+    const file = path.join(
+      home,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      CONV,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    );
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const lines = requests.map(([step_index, model, input_tokens]) => ({
+      step_index,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      model,
+      input_tokens,
+      cache_read_tokens: 0,
+      output_tokens: 0,
+    }));
+    fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  };
+  const quietTurnAt = (first: number) => ({
+    lines: [
+      { event: 'init', conversation_id: CONV, init: {} },
+      step(first, 'user_input'),
+      step(first + 1, 'agent_response', usage),
+      result('ok', usage),
+    ],
+  });
+
+  it('reads every turn from the transcript, not only the first', async () => {
+    script(quietTurnAt(0), quietTurnAt(2));
+    const s = await started({ model: undefined });
+    transcriptWith([[1, 'gemini-4-hydrogen-high', 1_000_000]]);
+    await s.send('one', { waitForComplete: true });
+    transcriptWith([
+      [1, 'gemini-4-hydrogen-high', 1_000_000],
+      [3, 'gemini-4-neon-medium', 1_000_000],
+    ]);
+    const r = (await s.send('two', { waitForComplete: true })) as { event: Record<string, unknown> };
+    // The second turn ran on Neon: recorded and priced as Neon ($3), after Hydrogen's $1.5.
+    expect(r.event.model).toBe('gemini-4-neon-medium');
+    expect(s.getCost().model).toBe('gemini-4-neon-medium');
+    expect(s.getStats().costUsd).toBeCloseTo(4.5, 6);
+  });
+
+  it("prices a team tier's model (-tiered) at its base model, on every turn", async () => {
+    script(quietTurnAt(0), quietTurnAt(2));
+    const s = await started({ model: undefined });
+    transcriptWith([[1, 'gemini-4-hydrogen-tiered-high', 1_000_000]]);
+    await s.send('one', { waitForComplete: true });
+    expect(s.getCost().pricing.inputPer1M).toBe(1.5);
+    transcriptWith([
+      [1, 'gemini-4-hydrogen-tiered-high', 1_000_000],
+      [3, 'gemini-4-hydrogen-tiered-high', 1_000_000],
+    ]);
+    await s.send('two', { waitForComplete: true });
+    expect(s.getStats().costUsd).toBeCloseTo(3, 6);
+  });
+
+  it('prices what the transcript has not written yet at the model the turn ran on', async () => {
+    script(quietTurn);
+    const s = await started({ model: undefined });
+    transcriptWith([[1, 'gemini-4-hydrogen-high', 500_000]]);
+    await s.send('go', { waitForComplete: true });
+    // 1M tokens in the stream, 500K of them in the transcript: all at Hydrogen's $1.5, none at Neon's $3.
+    expect(s.getStats().costUsd).toBeCloseTo(1.5, 6);
+  });
+});
+
 describe('Orchestrator roles', () => {
   let home: string;
   let savedHome: string | undefined;

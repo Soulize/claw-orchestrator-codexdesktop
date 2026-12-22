@@ -306,6 +306,79 @@ describe('OpenCode 2 held server', () => {
       s.stop();
       expect(srv.stopped).toBe(1);
     });
+
+    it('records a turn at the model OpenCode ran it on when the session names none, not the placeholder', async () => {
+      const s = await oc();
+      // `run --format json` names no model (2.6.4); the conversation's assistant message does.
+      api.messages.push(
+        { id: 'u1', type: 'user', text: 'hi' },
+        {
+          id: 'a1',
+          type: 'assistant',
+          model: { id: 'big-pickle', providerID: 'opencode' },
+          time: { created: 1, completed: 2 },
+          finish: 'stop',
+        },
+      );
+      await turn(s, {}, [
+        line('text', { part: { id: 'p', type: 'text', text: 'OK' } }),
+        line('step_finish', { part: { type: 'step-finish', cost: 0, tokens: { input: 10, output: 2 } } }),
+      ]);
+      expect(s.getCost().model).toBe('opencode/big-pickle');
+      expect(s.getCost().totalUsd).toBe(0);
+    });
+
+    it('records a turn that failed at the model it ran on too', async () => {
+      const s = await oc();
+      await turn(s);
+      api.messages.push({ id: 'a1', type: 'assistant', model: { id: 'gpt-5.5', providerID: 'openai' } });
+      const p = createMockProcess();
+      mockSpawn.mockReturnValueOnce(p);
+      const sent = s.send('long', { waitForComplete: true });
+      await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledTimes(2));
+      finish(
+        p,
+        [
+          line('step_finish', { part: { type: 'step-finish', cost: 0.5, tokens: { input: 100, output: 2 } } }),
+          line('error', { error: { type: 'aborted', message: 'Session interrupted: user' } }),
+        ],
+        1,
+      );
+      await expect(sent).rejects.toThrow(/Session interrupted/);
+      expect(s.getCost().model).toBe('openai/gpt-5.5');
+    });
+
+    it('forgets the model it ran on with the conversation', async () => {
+      const s = await oc();
+      api.messages.push({ id: 'a1', type: 'assistant', model: { id: 'gpt-5.5', providerID: 'openai' } });
+      await turn(s);
+      expect(s.getCost().model).toBe('openai/gpt-5.5');
+      await s.newConversation();
+      expect(s.getCost().model).toBe('opencode-default');
+    });
+
+    it('measures the context against the window of the model it ran on', async () => {
+      const s = await oc();
+      api.messages.push({ id: 'a1', type: 'assistant', model: { id: 'o3', providerID: 'openai' } });
+      await turn(s, {}, [
+        line('step_finish', { part: { type: 'step-finish', cost: 0, tokens: { input: 180_000, output: 2 } } }),
+      ]);
+      expect(s.getCost().model).toBe('openai/o3');
+      // o3's window is 200K: 180K is 90 % of it, not 18 % of the engine default's million.
+      expect(s.getStats().contextPercent).toBe(90);
+      expect((await s.contextBreakdown())?.windowTokens).toBe(200_000);
+    });
+
+    it("keeps the session's own model, and the placeholder when nothing names one", async () => {
+      api.messages.push({ id: 'a1', type: 'assistant', model: { id: 'big-pickle', providerID: 'opencode' } });
+      const named = await oc({ model: 'anthropic/claude-sonnet-4' });
+      await turn(named);
+      expect(named.getCost().model).toBe('anthropic/claude-sonnet-4');
+      api.messages.length = 0;
+      const bare = await oc();
+      await turn(bare);
+      expect(bare.getCost().model).toBe('opencode-default');
+    });
   });
 
   describe('steering and interrupts', () => {
@@ -432,6 +505,15 @@ describe('OpenCode 2 held server', () => {
       expect(stats.costUsd).toBe(0.02);
       expect(stats.contextPercent).toBeGreaterThan(0);
       expect(s.sessionId).toBe(`opencode-live-${SID}`);
+    });
+
+    it('records the model a command ran on for a session that names none', async () => {
+      const work = api.onWork;
+      api.onWork = (c) =>
+        work(c).map((m) => (m.type === 'assistant' ? { ...m, model: { id: 'gpt-5.5', providerID: 'openai' } } : m));
+      const s = await oc();
+      await s.runCommand('pineapple', 'mango');
+      expect(s.getCost().model).toBe('openai/gpt-5.5');
     });
 
     it('a command the server refuses is no turn', async () => {

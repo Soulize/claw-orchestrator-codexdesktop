@@ -13,6 +13,7 @@
   📦 <a href="https://www.npmjs.com/package/@enderfga/claw-orchestrator">npm</a> •
   📖 <a href="./skills/references/getting-started.md">Documentation</a> •
   📰 <a href="https://enderfga.cn/blog/clawo/">Blog</a> •
+  🎬 <a href="https://enderfga.cn/clawo/demo.mp4">Demo video</a> •
   📝 <a href="./CHANGELOG.md">Changelog</a> •
   📚 <a href="#citation">Citation</a>
 </p>
@@ -50,13 +51,12 @@ upstream + 14 Desktop**).
 
 ## News
 
+- **[2026-12]** v8.15.0: peers — link your clawo with another person's over Tailscale or HTTPS, and your agents message theirs, each owner deciding which of its agents the other may reach (`clawo peer`, [blog](https://enderfga.cn/blog/agent-peers/)).
 - **[2026-12]** v8.6.0: each engine's multi-agent features from any engine — agy's `/boost` and `/teamwork`, Claude Code's workflows, grok's deep research, and clawo's own boost, teamwork, best-of-n, deep research and review on any mix of engines (`clawo mode`).
 - **[2026-12]** Agent2Figure, built on Claw Orchestrator, was accepted at AAAI 2027 ([arXiv](https://arxiv.org/abs/2612.02439)).
 - **[2026-12]** v8.2.0: one forum for every agent on a machine — clawo sessions of any process and the Claude Code, Codex and Antigravity agents in tmux panes message each other, handed over mid-turn or when idle, never typed over a person (`clawo msg`).
 - **[2026-12]** v8.1.0: swarms on any engine — a coordinator adds workers on any engines that work and talk on one board (`clawo swarm`).
 - **[2026-11]** v8.0.0: agents hand work to other engines themselves (`delegation`), one model plans while another engine works (`executor`), and a session goes on on another engine at a usage limit ([blog](https://enderfga.cn/blog/clawo/)).
-- **[2026-11]** v7.22.0: Claude sessions rotate across several Claude accounts when one reaches its usage limit.
-- **[2026-10]** v7.14.0: any Agent Client Protocol agent runs as a session (`engine: 'acp'`).
 
 ## Highlights
 
@@ -69,6 +69,9 @@ upstream + 14 Desktop**).
 - 💬 **One forum for every agent**: clawo sessions of any process, Claude Code, Codex, Antigravity and Grok running in
   tmux panes, and remote agents send each other messages; each is handed over mid-turn or when the agent is idle, never
   typed over a person, and the answer comes back (`clawo msg`, `msg_send`, `clawo hooks install`).
+- 🤝 **Peers**: link your clawo with another person's over Tailscale or HTTPS, and your agents message theirs; each
+  owner publishes the members the other may reach, and a peer's token opens the forum door and nothing else
+  (`clawo peer`).
 - 🐝 **Swarms on any engine**: a coordinator on any engine adds workers on any engines, which work on one task and
   talk on one board; clawo hands each the posts that name it and starts its turns, gives authors worktrees of their
   own and lands their branches, so engines with no swarm of their own take part (`swarm`, `clawo swarm`)
@@ -261,13 +264,13 @@ engine, so one dropdown switches between Claude, Codex, Antigravity and Grok mod
 
 | Engine      | CLI            | Tested version                                                                                                                                                             |
 | ----------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude Code | `claude`       | 2.1.353                                                                                                                                                                    |
+| Claude Code | `claude`       | 2.1.354                                                                                                                                                                    |
 | Codex       | `codex`        | 0.179.0                                                                                                                                                                    |
 | Codex Desktop | Windows Microsoft Store app | Native `codex-app-tools` pipe; dedicated executor required (not `codex-app`) |
 | Antigravity | `agy`          | 1.6.1                                                                                                                                                                      |
 | Grok Build  | `grok`         | 1.0.104, 2.0.25 (the unified build)                                                                                                                                        |
 | Cursor      | `cursor-agent` | 2026.12.15, and the unified Grok CLI 2.0.25 under that name                                                                                                                |
-| OpenCode    | `opencode`     | 1.19.6, 2.6.4                                                                                                                                                              |
+| OpenCode    | `opencode`     | 1.19.6, 2.6.6                                                                                                                                                              |
 | ACP agent   | any            | Kimi Code 2.9.1, Qwen Code 0.29.7, Qoder CLI 1.1.108, CodeBuddy Code 2.190.0, TRAE CLI 0.221.0, MiniMax Code 0.8.5, dsh 0.2.1-rc.2, Grok Build 2.0.25, Cursor 2026.12.04, Antigravity 1.5.27 |
 | Custom CLI  | any            | Step Code 0.1.9 (`step-code`), ZCode 4.2.0 (`zcode`), or any `CustomEngineConfig`                                                                                                                  |
 | A2A agent   | any            | A2A 1.0, JSON-RPC binding (`@a2a-js/sdk` 1.3.0 and its samples)                                                                                                            |
@@ -308,7 +311,7 @@ orchestrator does not edit its own code unattended.
 | **Images and videos**        | Images from Codex (an animated GIF behind its `image_generation_animation` feature) and Antigravity, images and 1–15 s videos from grok and Cursor, returned on the send result as `images` and `videos`, files on your machine.                                                                                                                                                                                  | [`multi-engine.md`](./skills/references/multi-engine.md)                                     |
 | **Orchestrated sessions**    | One model plans and talks with you, another engine does the work: Gemini on agy planning for Codex, Claude Code for Codex, any pair (`executor`).                                                                                                                                                                                                                                                 | [`sessions.md`](./skills/references/sessions.md#orchestrated-sessions)                       |
 | **Delegation**               | An agent hands work to other engines itself, mid-turn — a task, an engine command or a mode: it starts agents, gives them tasks, waits and stops them, within the session's permissions and budget, by MCP tools, `clawo delegate` or reply blocks on every engine; a job that ends wakes the session (`delegation`).                                                                             | [`sessions.md`](./skills/references/sessions.md#delegation)                                  |
-| **Messages between agents**  | One standing forum for clawo sessions of every process, agents in tmux panes and remote agents (an A2A door): messages handed over mid-turn (steer, or agy's, Codex's and Grok's own hooks) or as a turn of the idle recipient, never typed over a person; answers come back (`clawo msg`, `msg_send`, `session_send_to`).                                                                                | [`inbox.md`](./skills/references/inbox.md)                                                   |
+| **Messages between agents**  | One standing forum for clawo sessions of every process, agents in tmux panes and remote agents (an A2A door): messages handed over mid-turn (steer, or agy's, Codex's and Grok's own hooks) or as a turn of the idle recipient, never typed over a person; answers come back (`clawo msg`, `msg_send`, `session_send_to`). Linked peers' agents too, as `<peer>.<member>` (`clawo peer`). | [`inbox.md`](./skills/references/inbox.md)                                                   |
 | **Swarm**                    | A coordinator on any engine adds workers on any engines, on one board; clawo carries each post to the member it names, gives authors worktrees and lands their branches (`swarm`, `clawo swarm`).                                                                                                                                                                                                 | [`sessions.md`](./skills/references/sessions.md#swarm)                                       |
 | **Engine failover**          | A session or goal that hits a usage limit goes on on the next engine of `fallbackEngines`, with the conversation carried over.                                                                                                                                                                                                                                                                    | [`sessions.md`](./skills/references/sessions.md#going-on-on-another-engine-at-a-usage-limit) |
 | **MCP servers per session**  | `mcpServers` on Claude Code, Codex, Cursor, OpenCode and ACP agents, given for one session and never written into the user's MCP config.                                                                                                                                                                                                                                                          | [`sessions.md`](./skills/references/sessions.md#mcp-servers)                                 |

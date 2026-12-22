@@ -97,6 +97,11 @@ export interface A2aManager {
     usage?: { tokensIn: number; tokensOut: number; costUsd: number };
   }>;
   interruptSession(name: string): Promise<{ interrupted: boolean }>;
+  /**
+   * A client cancelling a task says which questions the session asked it did not take (a forum door
+   * records them as not handed over and tells their writer; clawo's extension, `refused`).
+   */
+  refuseQuestions?(name: string, ids: string[], code?: string): Promise<void>;
   deliverMidTurn(name: string, text: string): Promise<boolean>;
   stopSession(name: string, opts?: { keepPersisted?: boolean }): Promise<void>;
   hasSession(name: string): boolean;
@@ -259,6 +264,11 @@ export interface A2aCatalog {
   resolveSkill(skillId: string | undefined): ResolvedSkill;
   /** The session extension as the card declares it. */
   extension(view: CardView): { description: string; params?: Record<string, unknown> };
+  /**
+   * Called with each message's text before it is taken (a new task, or a message to a running
+   * one); throws an `A2aError` to refuse it (a peer's rate or size, peers.ts).
+   */
+  admit?(text: string): void;
 }
 
 export interface CardOptions extends CardView {
@@ -472,6 +482,8 @@ interface ContextRecord {
 /** Message metadata under the session extension, checked. */
 interface SessionExtension {
   skill?: string;
+  /** The sending member, as the client's own forum names it (a forum door's catalog only). */
+  from?: string;
   fields: Record<string, unknown>;
   turn: TaskRecord['turn'];
 }
@@ -582,10 +594,17 @@ function readExtension(message: Message, requestMetadata: unknown, sessionFields
   if (!isObject(raw)) throw invalid(`metadata["${CLAWO_SESSION_EXTENSION}"] must be an object`);
   const out: SessionExtension = { fields: {}, turn: {} };
   for (const [key, value] of Object.entries(raw)) {
-    if (!sessionFields && key !== 'skill' && key !== 'timeout') {
-      throw invalid(`"${key}" is not a field of this agent's session extension: it takes "skill" and "timeout"`);
+    if (!sessionFields && key !== 'skill' && key !== 'timeout' && key !== 'from') {
+      throw invalid(
+        `"${key}" is not a field of this agent's session extension: it takes "skill", "from" and "timeout"`,
+      );
     }
-    if (key === 'skill') {
+    if (key === 'from' && !sessionFields) {
+      if (typeof value !== 'string' || !value.trim() || value.length > 128) {
+        throw invalid('the session extension\'s "from" must be the sender\'s name, at most 128 characters');
+      }
+      out.from = value.trim();
+    } else if (key === 'skill') {
       if (typeof value !== 'string' || !value) throw invalid('the session extension\'s "skill" must be a skill id');
       out.skill = value;
     } else if (TURN_KEYS.has(key)) {
@@ -669,6 +688,19 @@ function optionalInt(params: Record<string, unknown>, key: string, min: number, 
     throw invalid(`${key} must be an integer${max !== undefined ? ` from ${min} to ${max}` : ` of at least ${min}`}`);
   }
   return v;
+}
+
+/** The questions a client cancelling a task did not take, under clawo's extension: their ids and a reason code. */
+function refusedParam(params: Record<string, unknown>): { ids: string[]; code?: string } | undefined {
+  const ext = isObject(params.metadata) ? params.metadata[CLAWO_SESSION_EXTENSION] : undefined;
+  if (!isObject(ext) || !isObject(ext.refused)) return undefined;
+  const r = ext.refused;
+  const ids = Array.isArray(r.ids)
+    ? r.ids.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 64).slice(0, 100)
+    : [];
+  if (!ids.length) return undefined;
+  const code = typeof r.code === 'string' && /^[a-z]{1,16}$/.test(r.code) ? r.code : undefined;
+  return { ids, ...(code ? { code } : {}) };
 }
 
 function taskIdParam(params: Record<string, unknown>): string {
@@ -802,7 +834,7 @@ export class A2aServer {
           reply({ result: this.list(params) });
           return;
         case 'CancelTask':
-          reply({ result: await this.cancel(taskIdParam(params)) });
+          reply({ result: await this.cancel(taskIdParam(params), refusedParam(params)) });
           return;
         case 'SubscribeToTask': {
           const record = this.record(taskIdParam(params));
@@ -929,6 +961,7 @@ export class A2aServer {
         return imageDir;
       });
       if (!parts.text.trim() && parts.images.length === 0) throw invalid('the message has no content');
+      this.catalog.admit?.(parts.text);
       context = this.contextFor(contextId, ext);
     } catch (err) {
       if (imageDir) fs.rmSync(imageDir, { recursive: true, force: true });
@@ -1014,6 +1047,7 @@ export class A2aServer {
         ...fields,
         name: sessionName,
         ...resolved.start,
+        ...(ext.from ? { from: ext.from } : {}),
         ...(ext.turn.model && fields.model === undefined ? { model: ext.turn.model } : {}),
         ...(ext.turn.effort && fields.effort === undefined ? { effort: ext.turn.effort } : {}),
       };
@@ -1084,6 +1118,7 @@ export class A2aServer {
         'images start a turn of their own: send them without taskId',
       );
     });
+    this.catalog.admit?.(parts.text);
     const stored: Message = { ...msg, role: 'ROLE_USER', contextId: task.contextId, taskId: task.id };
     if (task.status.state === 'TASK_STATE_SUBMITTED') {
       record.input = `${record.input}\n\n${parts.text}`;
@@ -1290,6 +1325,8 @@ export class A2aServer {
       message,
       timestamp: nowIso(),
     };
+    // A question asked of the client stays in the task's history: a later status does not take it away.
+    if (event.inputRequired) task.history = [...(task.history ?? []), message];
     record.changed = ++this.changes;
     this.emit(record, { statusUpdate: { taskId: task.id, contextId: task.contextId, status: task.status } });
   }
@@ -1344,11 +1381,14 @@ export class A2aServer {
 
   // ── CancelTask ────────────────────────────────────────────────────────
 
-  private async cancel(id: string): Promise<Task> {
+  private async cancel(id: string, refused?: { ids: string[]; code?: string }): Promise<Task> {
     const record = this.record(id);
     const task = record.task;
     if (isTerminal(task.status.state)) {
       throw new A2aError(A2A_ERROR.TaskNotCancelable, `task ${id} is ${task.status.state}`);
+    }
+    if (refused && this.manager.refuseQuestions) {
+      await this.manager.refuseQuestions(record.sessionName, refused.ids, refused.code).catch(() => undefined);
     }
     record.cancelRequested = true;
     if (task.status.state === 'TASK_STATE_SUBMITTED') {

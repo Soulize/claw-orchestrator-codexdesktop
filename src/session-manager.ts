@@ -322,6 +322,41 @@ function readsOnly(config: Partial<SessionConfig>): boolean {
   return !!config.executor && (config.engine ?? 'claude') === 'claude' && config.permissionMode === 'dontAsk';
 }
 
+/** What a turn interrupted with no reason given fails with. */
+function interruptedReason(name: string): string {
+  return `Session '${name}' was interrupted`;
+}
+
+/** How much of one engine log line the server's own log keeps. */
+const LOG_LINE_MAX = 2000;
+
+/**
+ * An engine's log line as the server's log takes it. Codex's carry each tool's whole output, a file or a web page at
+ * a time, which filled the log with little else; the `log` event itself still has all of it.
+ */
+function clipLog(args: unknown[]): unknown[] {
+  return args.map((a) =>
+    typeof a === 'string' && a.length > LOG_LINE_MAX
+      ? `${a.slice(0, LOG_LINE_MAX)}… (${a.length - LOG_LINE_MAX} more characters)`
+      : a,
+  );
+}
+
+/** What a turn running when its session is stopped fails with. */
+function stoppedReason(name: string): string {
+  return `Session '${name}' was stopped`;
+}
+
+/** The defaults-file fields that widen what a session may do or where it may write. */
+const REACH_FIELDS = ['permissionMode', 'sandboxMode', 'allowedTools', 'addDir', 'instructionDirs'] as const;
+
+/** Session defaults without the fields that widen a session's reach (`REACH_FIELDS`). */
+function withoutReach(fields: Partial<SessionConfig>): Partial<SessionConfig> {
+  const out = { ...fields };
+  for (const k of REACH_FIELDS) delete out[k];
+  return out;
+}
+
 /**
  * The error of a turn the engine stopped at its turn limit (`maxTurns`, the limit the session passed). Claude
  * Code ends such a turn with a result event of subtype `error_max_turns` and no `result` text, so without this
@@ -338,8 +373,17 @@ function turnLimitError(event: Record<string, unknown>, maxTurns?: number): stri
  * usage limit: what it keeps, with a planner's read-only way left to the engine
  * it moves to, which makes it read-only in its own way, as when the session started.
  */
-function failoverStartConfig(config: SessionConfig, target: FallbackTarget): Partial<SessionConfig> {
+function failoverStartConfig(config: SessionConfig, target: FallbackTarget, from: EngineType): Partial<SessionConfig> {
   const next = failoverConfig(config, target);
+  // An agent started for another session's work (a swarm's worker, a delegate, a run's agent) was held to that
+  // session's limits on the engine it leaves; on the one it moves to it is held as far, said in that engine's
+  // words — an engine that cannot be held short of bypassing (OpenCode, a custom engine) only reads there.
+  if ((config.swarmOf || config.delegatedBy || config.ownerRunId) && turnWritesWorkspace(config)) {
+    const held = childLimits(sessionLimits(config, from), target.engine);
+    for (const k of ['permissionMode', 'sandboxMode', 'allowedTools', 'disallowedTools'] as const) delete next[k];
+    if (held.permissionMode !== 'bypassPermissions') delete next.dangerouslySkipPermissions;
+    Object.assign(next, held);
+  }
   if (
     config.executor &&
     (next.sandboxMode === 'read-only' || next.permissionMode === 'dontAsk' || next.permissionMode === 'plan')
@@ -495,6 +539,7 @@ import {
   runMode,
   sessionLimits,
   type ChildLimits,
+  type SessionLimits,
   type ModeCheckAgent,
   type ModeHost,
   type ModeMemberUsage,
@@ -555,6 +600,7 @@ import {
 } from './types.js';
 import { quotaEngines, readEngineQuota } from './engine-quota.js';
 import {
+  AGY_ALIAS_CHAINS,
   resolveAlias,
   isClaudeModel,
   lookupModel,
@@ -860,7 +906,7 @@ interface ManagedSession {
    */
   runs?: Map<string, { lastUsd?: number; endedUsd?: number }>;
   /** A mode running off the session (a child, a run): what an interrupt of the session stops (`mode-runner.ts`). */
-  modeInterrupt?: () => Promise<void>;
+  modeInterrupt?: (reason?: string) => Promise<void>;
   /**
    * A swarm worker's turn runs as its mode or through its command (`_startSwarmRunTurn`), which
    * hands the worker its posts and reads its reply itself: the sends it makes do not.
@@ -870,6 +916,12 @@ interface ManagedSession {
   modeCount?: number;
   /** Counts interrupts, so a delegate call that started a child before one does not hand it the task. */
   interrupts?: number;
+  /**
+   * Why the runtime interrupted the turn in flight (`interruptSession`: a person, the coordinator interrupted, the
+   * swarm it works in ended): recorded as the turn's error in place of what the engine printed as its process was
+   * ended. A plain stop sets none, as a stop usually follows the turn's own failure (a timeout), which stays its error.
+   */
+  halted?: string;
   /** The workspace the session's writing turns take turns in, once one has resolved it. */
   workspace?: string;
   /** Orchestrated sends, one at a time: each holds it for all its rounds. */
@@ -1291,13 +1343,20 @@ function validateAutoloopRole(
 }
 
 /**
- * The plugin's `defaultModel` for a session on `engine` that names no model, or
- * undefined to let the engine run its own default. Engines do not share a model
- * namespace, so the default goes only to an engine that runs it; the claude
- * engine takes any model, proxying a non-Claude one to the gateway.
+ * A default model for a session on `engine` that names no model, or undefined
+ * to let the engine run its own default. Engines do not share a model
+ * namespace, so the default goes only to an engine that runs it. The plugin's
+ * `defaultModel` (`claudeTakesAny`) goes to the claude engine whatever it is,
+ * proxied to the gateway when it is not a Claude model; the defaults file's
+ * general `defaults.model` does not: a GPT or Gemini default there is another
+ * engine's, and Claude Code would send it to Anthropic.
  */
-function defaultModelFor(engine: EngineType, defaultModel: string | undefined): string | undefined {
-  if (!defaultModel || engine === 'claude') return defaultModel;
+function defaultModelFor(
+  engine: EngineType,
+  defaultModel: string | undefined,
+  claudeTakesAny = false,
+): string | undefined {
+  if (!defaultModel || (engine === 'claude' && claudeTakesAny)) return defaultModel;
   const owner = resolveEngineAndModel(defaultModel).engine;
   return owner === (engine === 'codex-app' || engine === 'codex-desktop' ? 'codex' : engine) ? defaultModel : undefined;
 }
@@ -2047,29 +2106,40 @@ export class SessionManager {
     // likewise `sandboxMode: undefined` means "no sandbox". Callers that simply
     // omit a key (MCP session_start, HTTP /session/start, auto-resume by name)
     // leave it absent, so the persisted/default fallback below still applies.
+    // The model is the exception: its chain below gives an engine only a model it
+    // runs (the defaults file's `engines.<engine>.model`, a general default that
+    // fits it), so an explicit `model: undefined` (a fan-out, council or workflow
+    // agent that names none, an autoloop role) still takes that engine's own
+    // default, and the Claude-shaped global default stays off other engines.
+    const model =
+      config.model ||
+      // A registry entry's model is its engine's: a session restarted on another engine does not take it.
+      (persisted && (persisted.engine ?? 'claude') === engine ? persisted.model : undefined) ||
+      configured.model ||
+      defaultModelFor(engine, generalModel) ||
+      defaultModelFor(engine, this.pluginConfig.defaultModel, true);
     const worksFor = config.executorOf ?? config.delegatedBy;
     // Started for another session's work, which holds it: as above, a swarm's worker, and an agent of
     // a run started for a session (a mode, a delegated job).
     const startedFor = worksFor ?? config.swarmOf ?? this._runParentOf(config.ownerRunId);
+    // Nor does it take the defaults' permissions or directories: how far it may go and where it may write are
+    // its parent's to give (`childLimits`), and a default allow rule, directory or permission mode would take it
+    // past a parent that holds it short of them. Its instruction directories are its parent's.
+    const defaults = startedFor ? withoutReach(configured) : configured;
+    const parentDirs = startedFor ? this.sessions.get(startedFor)?.config.instructionDirs : undefined;
     const fullConfig: SessionConfig = {
       // Configured defaults first: anything below, and anything the caller set,
       // goes over them.
-      ...configured,
+      ...defaults,
+      ...(parentDirs?.length ? { instructionDirs: parentDirs } : {}),
       name,
       cwd: config.cwd || persisted?.cwd || process.cwd(),
-      permissionMode: config.permissionMode || configured.permissionMode || this.pluginConfig.defaultPermissionMode,
+      permissionMode: config.permissionMode || defaults.permissionMode || this.pluginConfig.defaultPermissionMode,
       effort:
         config.effort ||
         (engine === 'codex-desktop' ? persisted?.effort : undefined) ||
         configured.effort ||
         this.pluginConfig.defaultEffort,
-      model:
-        config.model ||
-        // A registry entry's model is its engine's: a session restarted on another engine does not take it.
-        (persisted && (persisted.engine ?? 'claude') === engine ? persisted.model : undefined) ||
-        configured.model ||
-        defaultModelFor(engine, generalModel) ||
-        defaultModelFor(engine, this.pluginConfig.defaultModel),
       ...(engine === 'codex-desktop'
         ? {
             desktopProjectId: persisted?.desktopProjectId,
@@ -2078,7 +2148,7 @@ export class SessionManager {
             desktopDirectoryName: persisted?.desktopDirectoryName,
           }
         : {}),
-      sandboxMode: config.sandboxMode ?? persisted?.sandboxMode ?? configured.sandboxMode,
+      sandboxMode: config.sandboxMode ?? persisted?.sandboxMode ?? defaults.sandboxMode,
       autoCompactPercent: config.autoCompactPercent ?? persisted?.autoCompactPercent ?? configured.autoCompactPercent,
       chrome: config.chrome ?? persisted?.chrome ?? configured.chrome,
       claudeAccount: config.claudeAccount ?? persisted?.claudeAccount ?? configured.claudeAccount,
@@ -2091,6 +2161,7 @@ export class SessionManager {
         : (config.delegation ?? persisted?.delegation ?? configured.delegation),
       fallbackEngines: config.fallbackEngines ?? persisted?.fallbackEngines ?? configured.fallbackEngines,
       ...config,
+      model,
       ...(resumeId ? { resumeSessionId: resumeId } : {}),
     };
 
@@ -2099,7 +2170,7 @@ export class SessionManager {
       fullConfig.resolvedModel =
         engine === 'acp'
           ? (fullConfig.modelOverrides?.[fullConfig.model] ?? fullConfig.model)
-          : this._resolveModel(fullConfig.model, fullConfig.modelOverrides);
+          : this._resolveModel(fullConfig.model, fullConfig.modelOverrides, engine);
     }
 
     // Write the resolved engine back so downstream consumers of the managed
@@ -2334,7 +2405,7 @@ export class SessionManager {
     }
     if (account && session instanceof PersistentClaudeSession) session.setAccountEnv(account.env);
 
-    session.on(SESSION_EVENT.LOG, (...args: unknown[]) => this.logger.info(`[Session:${name}]`, ...args));
+    session.on(SESSION_EVENT.LOG, (...args: unknown[]) => this.logger.info(`[Session:${name}]`, ...clipLog(args)));
 
     // A plain session is on the standing forum from start to stop (a run's session is on its run's,
     // a swarm's worker on its swarm's board), and its engine processes know it: they act as it.
@@ -2465,17 +2536,19 @@ export class SessionManager {
         );
       }
       const run = (): Promise<SendResult> =>
-        runMode(this._modeHost, name, message, options, mode, onDispatch).then((r) => {
-          this._recordModeTurn(name, message, r);
-          return r;
-        });
+        this._halting(name, managed, () => runMode(this._modeHost, name, message, options, mode, onDispatch)).then(
+          (r) => {
+            this._recordModeTurn(name, message, r);
+            return r;
+          },
+        );
       return this._delegatesByBlocks(managed)
         ? this._orchestrate(name, message, options, undefined, undefined, run)
         : run();
     }
     if (options.command !== undefined) {
       const run = (): Promise<SendResult> =>
-        this._sendWithCommand(name, managed, message, options, onDispatch, replyTo);
+        this._halting(name, managed, () => this._sendWithCommand(name, managed, message, options, onDispatch, replyTo));
       return this._delegatesByBlocks(managed) && !managed.config.executor
         ? this._orchestrate(name, message, options, undefined, undefined, run)
         : run();
@@ -2484,6 +2557,28 @@ export class SessionManager {
       return this._orchestrate(name, message, options, onDispatch, replyTo);
     }
     return this._sendTurn(name, message, options, onDispatch, replyTo);
+  }
+
+  /**
+   * A send that does not run as one engine turn (a mode, a command): interrupted by the runtime, it fails with the
+   * runtime's reason rather than with what the route made of the stop, as a turn does. The reason is cleared as
+   * it starts; a send that runs as a turn clears it again, as each turn does.
+   */
+  private async _halting(name: string, managed: ManagedSession, send: () => Promise<SendResult>): Promise<SendResult> {
+    managed.halted = undefined;
+    // An interrupt that gave no reason leaves the route's own account of the stop, which says more.
+    const given = (): string | undefined =>
+      managed.halted && managed.halted !== interruptedReason(name) ? managed.halted : undefined;
+    let r: SendResult;
+    try {
+      r = await send();
+    } catch (err) {
+      const reason = given();
+      if (reason && !(err instanceof BudgetExceededError)) throw new Error(reason, { cause: err });
+      throw err;
+    }
+    const reason = given();
+    return r.error && reason && !r.budgetLimited ? { ...r, error: reason } : r;
   }
 
   /**
@@ -2737,7 +2832,7 @@ export class SessionManager {
         sendModel =
           managed.config.engine === 'acp'
             ? (managed.config.modelOverrides?.[options.model.trim()] ?? options.model.trim())
-            : this._resolveModel(options.model.trim(), managed.config.modelOverrides);
+            : this._resolveModel(options.model.trim(), managed.config.modelOverrides, managed.config.engine);
       }
 
       // Compact before the send rather than after the previous reply, so the
@@ -2863,6 +2958,7 @@ export class SessionManager {
       managed.ledgerMark = ledgerBefore;
       let startedAt = Date.now();
       let turnError: string | undefined;
+      let stopDetail: string | undefined;
       let localCommand = false;
       let budgetWatch: LiveBudgetWatch | undefined;
       const dims = {
@@ -2922,6 +3018,8 @@ export class SessionManager {
           }
           return outgoing;
         };
+        // Cleared before the turn is handed out: a swarm that ends on it stops it with its own reason.
+        managed.halted = undefined;
         onDispatch?.();
         swarm?.handed(name, swarmInbox?.ids ?? [], turnId);
         if (msgInbox) this._messaging.handed(name, msgInbox.ids, turnId);
@@ -2937,6 +3035,8 @@ export class SessionManager {
         // waited for) ran no turn the watch could stop.
         const sendNow = async (text: string): Promise<Awaited<ReturnType<ISession['send']>>> => {
           if (budgetWatch?.tripped) throw budgetWatch.tripped;
+          // Interrupted before it reached the engine (a swarm that ended as it was handed out): not sent.
+          if (managed.halted) throw new Error(managed.halted);
           inFlight = true;
           try {
             return await runInLineage(lineage, () =>
@@ -3061,8 +3161,11 @@ export class SessionManager {
               `the ${managed.config.engine || 'claude'} process exited` +
               `${typeof code === 'number' ? ` with code ${code}` : ''} before the turn finished`;
           }
+          if (typeof evt?.stop_detail === 'string') stopDetail = evt.stop_detail;
           // Stopped at a spend cap: the partial reply stays in `output`, the cap is the error.
           if (budgetWatch?.tripped) turnError = budgetWatch.tripped.message;
+          // Ended by the runtime: the reason is its own, not the engine's last words as it was stopped.
+          else if (turnError && managed.halted) turnError = managed.halted;
           // The whole reply too: an engine that streams nothing has written its blocks here.
           if (relay) relay.take(result.text);
           // Surfaced here because this is the one place every caller funnels
@@ -3101,6 +3204,7 @@ export class SessionManager {
             output: said || (value !== undefined ? JSON.stringify(value) : ''),
             sessionId: this._managedResumeId(managed),
             error: turnError,
+            ...(stopDetail && !turnError ? { stopDetail } : {}),
             events: [],
             usage,
             ...(permissionDenials.length ? { permissionDenials } : {}),
@@ -3127,7 +3231,12 @@ export class SessionManager {
         }
       } catch (err) {
         // A turn stopped at a spend cap ends with that, whatever the engine made of the stop.
-        const thrown = budgetWatch?.tripped ?? err;
+        // So does one the runtime interrupted for another reason (a person, the coordinator, its swarm ending):
+        // what the engine printed as its process was ended is not why the turn failed.
+        // A send that had already timed out when its session was stopped keeps its timeout.
+        const timedOut = managed.halted === stoppedReason(name) && /^Timeout waiting for /.test((err as Error).message);
+        const thrown =
+          budgetWatch?.tripped ?? (managed.halted && !timedOut ? new Error(managed.halted, { cause: err }) : err);
         turnError = (thrown as Error).message;
         if (msgDispatched) this._messaging.turnEnded(name, { turn: turnId, error: turnError, inbox: msgInbox });
         swarm?.turnEnded(name, { text: '', error: turnError });
@@ -3149,7 +3258,7 @@ export class SessionManager {
             managed,
             managed.ledgerMark ?? ledgerBefore,
             startedAt,
-            turnError,
+            turnError ?? stopDetail,
             options.parentRunId,
             // A turn stopped at a spend cap says so on its row, whatever error it ended with.
             budgetWatch?.tripped ? { ...rowDims, limited: 'budget' } : rowDims,
@@ -3270,7 +3379,7 @@ export class SessionManager {
         outcome === 'timeout'
           ? `after ${Math.round((Date.now() - startedAt) / 1000)}s of waiting, at the send's timeout`
           : outcome === 'interrupted'
-            ? 'when the session was interrupted'
+            ? `when the session was interrupted${managed.halted && managed.halted !== interruptedReason(name) ? ` (${managed.halted})` : ''}`
             : 'when the session stopped or its engine process ended, which ends it';
       notes.push(
         `background work was still running ${why}` +
@@ -3482,14 +3591,23 @@ export class SessionManager {
           if (!m) throw new Error(`nobody named '${n}' is on the forum (clawo msg who lists who is)`);
           return m;
         });
+        const re = list(args.re);
         const r = await messaging.sendAndDeliver({
           from: member,
           to,
           text,
+          // An answer to a message its recipient sent is a reply, as msg/reply sends it.
+          kind: messaging.answerKind(member, to, re),
           ...(str(args.summary) ? { summary: str(args.summary) } : {}),
-          ...(list(args.re).length ? { re: list(args.re) } : {}),
+          ...(re.length ? { re } : {}),
         });
-        return { ok: true, id: r.post.id, delivered: r.delivered, queued: r.queued };
+        return {
+          ok: true,
+          id: r.post.id,
+          delivered: r.delivered,
+          queued: r.queued,
+          ...(r.refused ? { refused: r.refused } : {}),
+        };
       }
       case 'msg/reply': {
         const id = str(args.id);
@@ -3499,7 +3617,13 @@ export class SessionManager {
         if (!asked || asked.from === member) throw new Error(`no message ${id} was sent to you`);
         if (asked.script) throw new Error(`${id} came from a script (${asked.from}); it takes no answer`);
         const r = await messaging.sendAndDeliver({ from: member, to: [asked.from], text, kind: 'reply', re: [id] });
-        return { ok: true, id: r.post.id, delivered: r.delivered, queued: r.queued };
+        return {
+          ok: true,
+          id: r.post.id,
+          delivered: r.delivered,
+          queued: r.queued,
+          ...(r.refused ? { refused: r.refused } : {}),
+        };
       }
       case 'msg/inbox':
         return { ok: true, member, messages: messaging.inbox(session, args.all !== true) };
@@ -4266,7 +4390,7 @@ export class SessionManager {
       };
     }
     const m = this._getSession(ref.session);
-    const model = m.config.resolvedModel || m.config.model || this._reportedModel(m);
+    const model = this._ranModelOf(m);
     return {
       agent: ref.agent,
       session: ref.session,
@@ -4573,7 +4697,7 @@ export class SessionManager {
         const managed = this.sessions.get(name);
         if (!managed) return { tokensIn: 0, tokensOut: 0, costUsd: 0 };
         const stats = this._statsSnapshot(managed);
-        const model = managed.config.resolvedModel || managed.config.model || this._reportedModel(managed);
+        const model = this._ranModelOf(managed);
         return {
           ...(model ? { model } : {}),
           tokensIn: stats.tokensIn,
@@ -4582,8 +4706,8 @@ export class SessionManager {
         };
       },
       stopChild: (name) => this.stopSession(name),
-      interruptChild: async (name) => {
-        if (this.sessions.has(name)) await this.interruptSession(name);
+      interruptChild: async (name, reason) => {
+        if (this.sessions.has(name)) await this.interruptSession(name, reason);
       },
       childName: (parent, verb: ModeVerb) => {
         const managed = this._getSession(parent);
@@ -5161,8 +5285,37 @@ export class SessionManager {
       : undefined;
     if (commandRefused) throw new Error(`worker '${member.name}' cannot start: ${commandRefused}`);
     const lists = TOOL_LIST_ENGINES.has(engine);
-    const allowed =
-      !member.readOnly && !readsOnly(cfg) && lists && cfg.allowedTools?.length ? cfg.allowedTools : undefined;
+    // How far the worker may go: the one rule every agent a session starts is held to (`childLimits`, the
+    // kernel's `heldPermissions`). A reader reads only on its engine. A writer under a coordinator that reads
+    // only writes in its own worktree and nowhere else: held as a writer in a `workspace-write` sandbox there,
+    // accepting edits at most, and read-only on an engine that cannot be held to a sandbox. Any other writer is
+    // held to the coordinator's own limits, with the tools the coordinator denies, on whatever engine it runs.
+    const limits: SessionLimits = {
+      ...sessionLimits(cfg, this._engineOf(coordinator)),
+      ...(denied ? { disallowedTools: [...denied] } : {}),
+    };
+    // Under a coordinator that reads only, a worker with no worktree of its own reads too.
+    const reads = member.readOnly || (readsOnly(cfg) && member.workspace.kind === 'inherit');
+    const held: ChildLimits = reads
+      ? { ...readOnlyOn(engine), ...(denied && lists ? { disallowedTools: [...denied] } : {}) }
+      : readsOnly(cfg)
+        ? childLimits(
+            {
+              engine: limits.engine,
+              permissionMode: 'acceptEdits',
+              sandboxMode: 'workspace-write',
+              ...(denied ? { disallowedTools: [...denied] } : {}),
+            },
+            engine,
+          )
+        : childLimits(limits, engine);
+    const fallbacks = (cfg.fallbackEngines ?? []).filter((t) => {
+      try {
+        return engineAllowed(delegateTarget(t), state.spec.engines);
+      } catch {
+        return false;
+      }
+    });
     const config: Partial<SessionConfig> & { name: string } = {
       name: member.session,
       engine,
@@ -5180,19 +5333,12 @@ export class SessionManager {
       ...(target?.customEngine ? { customEngine: target.customEngine } : {}),
       ...(target?.a2aAgent ? { a2aAgent: target.a2aAgent } : {}),
       cwd: where,
-      ...(cfg.addDir?.length ? { addDir: cfg.addDir } : {}),
-      ...(member.readOnly
-        ? readOnlyOn(engine)
-        : {
-            ...(cfg.sandboxMode && cfg.sandboxMode !== 'read-only' ? { sandboxMode: cfg.sandboxMode } : {}),
-            // A writer works as the coordinator was told to, on whichever engine, as a failover carries
-            // it; a reading coordinator's mode is not a writer's.
-            ...(cfg.permissionMode && !readsOnly(cfg) ? { permissionMode: cfg.permissionMode } : {}),
-            ...(cfg.dangerouslySkipPermissions && !readsOnly(cfg) ? { dangerouslySkipPermissions: true } : {}),
-          }),
-      ...(denied && lists ? { disallowedTools: [...denied] } : {}),
-      ...(allowed ? { allowedTools: [...allowed] } : {}),
-      ...(cfg.fallbackEngines?.length ? { fallbackEngines: cfg.fallbackEngines } : {}),
+      // A writer under a coordinator that reads only gets no other directory to write in (an instruction
+      // directory is one on Claude Code, which reads instructions only from a directory it may edit).
+      ...(reads || !readsOnly(cfg) ? (cfg.addDir?.length ? { addDir: cfg.addDir } : {}) : { instructionDirs: [] }),
+      ...held,
+      // The coordinator's fallback engines the swarm allows: a worker moves at a usage limit only within it.
+      ...(fallbacks.length ? { fallbackEngines: fallbacks } : {}),
       ...(cfg.workspaceLock ? { workspaceLock: cfg.workspaceLock } : {}),
       ...(cfg.workspaceLockTimeoutMs ? { workspaceLockTimeoutMs: cfg.workspaceLockTimeoutMs } : {}),
       appendSystemPrompt: workerCharter(member.name, where, member.readOnly),
@@ -5229,8 +5375,8 @@ export class SessionManager {
       },
       startTurn: (name, timeoutMs) => this._startSwarmTurn(name, timeoutMs),
       deliverMidTurn: (name, text) => this.deliverMidTurn(name, text),
-      interrupt: async (name) => {
-        if (this.sessions.has(name)) await this.interruptSession(name);
+      interrupt: async (name, reason) => {
+        if (this.sessions.has(name)) await this.interruptSession(name, reason);
       },
       resumeIdOf: (name) => {
         const m = this.sessions.get(name);
@@ -5445,6 +5591,7 @@ export class SessionManager {
     // The engines tasks that name none take in turn, across this send's rounds.
     let nextEngine = 0;
     managed.orchestration = state;
+    this._messaging.syncBusy(name);
     const total = { tokensIn: 0, tokensOut: 0, costUsd: 0 };
     const add = (r: SendResult): void => {
       total.tokensIn += r.usage?.tokensIn ?? 0;
@@ -5626,6 +5773,7 @@ export class SessionManager {
       workspaceHold?.release();
       managed.orchestration = undefined;
       releaseLink();
+      this._messaging.syncBusy(name);
       if (managed.orchestrateChain === chained) managed.orchestrateChain = undefined;
     }
   }
@@ -5650,10 +5798,13 @@ export class SessionManager {
     });
     const tail = prior.then(() => link).catch(() => link);
     managed.sendChain = tail;
+    // Other processes' `who` sees it busy from here on (a send that waits counts: the session is not free).
+    this._messaging.syncBusy(name);
     const release = () => {
       resolveLink();
       // The tail of the chain: nothing waits behind this send, and nothing is in flight.
       if (managed.sendChain === tail) managed.sendChain = undefined;
+      this._messaging.syncBusy(name);
     };
     try {
       await prior;
@@ -6026,15 +6177,7 @@ export class SessionManager {
     const engineVersion = knownEngineVersion(managed.versionCommand);
     if (engineVersion) row.engineVersion = engineVersion;
     if (dims.limited) row.limited = dims.limited;
-    // A model given for this send alone is what the turn ran on. Otherwise fall
-    // back to the engine's own reported model, so a session started without an
-    // explicit `model` still records what actually answered. An alias
-    // (`opus[1m]`) is the CLI's to resolve, so what it reports wins there.
-    const configured = managed.config.resolvedModel || managed.config.model;
-    const bare = configured?.replace(/\[1m\]$/i, '');
-    const isAlias = !!bare && resolveAlias(bare) !== bare;
-    const model =
-      dims.model || (isAlias ? this._reportedModel(managed) : undefined) || configured || this._reportedModel(managed);
+    const model = this._ranModelOf(managed, dims.model);
     if (model) row.model = model;
     if (error) row.error = error.slice(0, 500);
     if (after.refusalFallbacks > before.refusalFallbacks) {
@@ -6150,6 +6293,23 @@ export class SessionManager {
       this._repoLangCache.set(cwd, detectRepoLang(cwd));
     }
     return this._repoLangCache.get(cwd);
+  }
+
+  /**
+   * The model a session's turn ran on, for its ledger row and a mode's or a delegate's spend: a send's own model,
+   * else the session's, else what the engine reported, so a session started without one still records what
+   * answered. An alias the engine resolves itself is its to say: Claude Code is handed `opus` or `opus[1m]` as
+   * named and the agy session an alias chain (`agy-flash`), so what each runs wins over the registry's reading.
+   */
+  private _ranModelOf(managed: ManagedSession, sendModel?: string): string | undefined {
+    const engine = managed.config.engine ?? 'claude';
+    const chain = (m: string | undefined) => !!m && Object.hasOwn(AGY_ALIAS_CHAINS, m.replace(/^agy\//, ''));
+    if (sendModel) return engine === 'agy' && chain(sendModel) ? managed.session.resolveModel(sendModel) : sendModel;
+    const configured = managed.config.resolvedModel || managed.config.model;
+    const bare = managed.config.model?.replace(/\[1m\]$/i, '');
+    const resolvesItself =
+      !!bare && (engine === 'agy' ? chain(bare) : engine === 'claude' && resolveAlias(bare) !== bare);
+    return (resolvesItself ? this._reportedModel(managed) : undefined) || configured || this._reportedModel(managed);
   }
 
   private _reportedModel(managed: ManagedSession): string | undefined {
@@ -6653,6 +6813,8 @@ export class SessionManager {
         this.logger.warn(`[SessionManager] ${name}: its executor ${executor} did not stop cleanly: ${err.message}`),
       );
     }
+    // A turn still running ends with it: that is why it failed, not what the engine printed as its process ended.
+    managed.halted ??= stoppedReason(name);
     managed.session.stop();
     // Off the session forum. Its unread mail was for this conversation: a stop that ends it ends
     // the mail too, so a later session that takes the name does not receive it; a stop that keeps
@@ -6742,9 +6904,10 @@ export class SessionManager {
    * Stop the turn a session is running, whatever runs it (see `interruptRunning`). The session stays: its
    * conversation carries on with the next send.
    */
-  async interruptSession(name: string): Promise<{ interrupted: boolean }> {
+  async interruptSession(name: string, reason?: string): Promise<{ interrupted: boolean }> {
     const managed = this._getSession(name);
     managed.interrupts = (managed.interrupts ?? 0) + 1;
+    managed.halted = reason ?? interruptedReason(name);
     // A coordinator's swarm stops its members' turns and starts none until the user sends again.
     await this._swarms.get(name)?.interrupted();
     // A task a delegate is running for this session stops too: the agent that asked for it is stopped.
@@ -6764,14 +6927,14 @@ export class SessionManager {
     for (const runId of this._runningRuns(name, managed)) this.kernel.cancel(runId);
     // A mode running off the session (a child on another engine, a workflow run) stops with it.
     if (managed.modeInterrupt) {
-      await managed.modeInterrupt().catch(() => undefined);
+      await managed.modeInterrupt(reason).catch(() => undefined);
       return { interrupted: true };
     }
     // A turn still waiting for its workspace is called off before it starts.
     if (
       this._workspaceLocks.cancelWaits(
         name,
-        `Session '${name}' was interrupted while its turn waited for the workspace`,
+        reason ?? `Session '${name}' was interrupted while its turn waited for the workspace`,
       )
     ) {
       return { interrupted: true };
@@ -7009,7 +7172,10 @@ export class SessionManager {
     };
     const runHeld = async (held: boolean, watch?: LiveBudgetWatch): Promise<CommandOutcome> => {
       const before = this._statsSnapshot(managed);
-      if (held) managed.ledgerMark = before;
+      if (held) {
+        managed.ledgerMark = before;
+        managed.halted = undefined;
+      }
       const startedAt = Date.now();
       let outcome: CommandOutcome;
       try {
@@ -7033,6 +7199,8 @@ export class SessionManager {
       }
       // Stopped at a spend cap: the partial reply stays, the cap is the error, on the ledger row too.
       if (watch?.tripped) Object.assign(outcome, { ok: false, error: watch.tripped.message, budgetLimited: true });
+      // Stopped by the runtime: its reason, as a turn's.
+      else if (!outcome.ok && held && managed.halted) outcome.error = managed.halted;
       if (outcome.startedTurn) {
         this._recordRunTurn(
           name,
@@ -7084,7 +7252,7 @@ export class SessionManager {
     const engine = this._engineOf(managed);
     this._checkBudgets(name, managed);
     const side = this._createSession(engine, { ...asideSessionConfig(managed.config, engine), name: `${name}-aside` });
-    side.on(SESSION_EVENT.LOG, (...args: unknown[]) => this.logger.info(`[Session:${name}-aside]`, ...args));
+    side.on(SESSION_EVENT.LOG, (...args: unknown[]) => this.logger.info(`[Session:${name}-aside]`, ...clipLog(args)));
     const startedAt = Date.now();
     let text = '';
     let error: string | undefined;
@@ -7302,7 +7470,7 @@ export class SessionManager {
    */
   setModel(name: string, model: string): void {
     const managed = this._getSession(name);
-    const resolved = this._resolveModel(model, managed.config.modelOverrides);
+    const resolved = this._resolveModel(model, managed.config.modelOverrides, managed.config.engine);
     managed.config.model = model;
     managed.config.resolvedModel = resolved;
   }
@@ -7336,7 +7504,7 @@ export class SessionManager {
     const acpAgent = managed.config.engine === 'acp';
     const resolvedModel = acpAgent
       ? (managed.config.modelOverrides?.[model] ?? model)
-      : this._resolveModel(model, managed.config.modelOverrides);
+      : this._resolveModel(model, managed.config.modelOverrides, managed.config.engine);
     // agy and Cursor name their models their own way (an effort suffix, orchestrators, other vendors' models
     // they serve), mostly not in the registry: `agy models` / `cursor-agent models` know them, and the engine
     // refuses at the next turn a name it doesn't
@@ -7353,7 +7521,9 @@ export class SessionManager {
     }
 
     // In place, when the engine can: no restart, nothing reloaded.
-    if (managed.session.setModelLive && (await managed.session.setModelLive(resolvedModel))) {
+    // An alias of Claude Code's own goes to it as named, as at the start of a session.
+    const asNamed = (managed.config.engine ?? 'claude') === 'claude' && !managed.config.modelOverrides?.[model];
+    if (managed.session.setModelLive && (await managed.session.setModelLive(asNamed ? model : resolvedModel))) {
       managed.config.model = model;
       managed.config.resolvedModel = resolvedModel;
       if (!managed.skipPersistence) this._persistSession(name, managed);
@@ -7645,7 +7815,7 @@ export class SessionManager {
         if (ctx.images && !IMAGE_ENGINES.has(target.engine)) {
           throw new Error(`the message has images, which ${target.engine} cannot take`);
         }
-        const config = failoverStartConfig(managed.config, target);
+        const config = failoverStartConfig(managed.config, target, fromEngine);
         // An orchestrated session's executor runs before its planner moves, so a
         // failed executor start fails this move and not the session.
         if (managed.config.executor) await this._executorSession(name, managed);
@@ -9870,8 +10040,14 @@ export class SessionManager {
     return info;
   }
 
-  private _resolveModel(alias: string, overrides?: Record<string, string>): string {
+  /**
+   * A model name as the session's engine is handed it: the caller's override, else the registry's alias resolved.
+   * An alias chain of agy (`agy-flash`, `agy-pro`) reaches the agy session as named: which model of the chain it
+   * runs on depends on what the sign-in offers, which only the session reads (`agy models`).
+   */
+  private _resolveModel(alias: string, overrides?: Record<string, string>, engine?: EngineType): string {
     if (overrides?.[alias]) return overrides[alias];
+    if (engine === 'agy' && Object.hasOwn(AGY_ALIAS_CHAINS, alias.replace(/^agy\//, ''))) return alias;
     return resolveAlias(alias);
   }
 

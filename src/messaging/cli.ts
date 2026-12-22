@@ -23,6 +23,7 @@ import { codexDaemonOf, psTable } from './tty.js';
 import { runHook, sessionClaimer, type HookClaimer, type HookEngine, type HookEvent } from './hooks.js';
 import { Messaging, type MemberView, type MessageView } from './index.js';
 import { noteAgyChannel } from './adapters/native.js';
+import { peerStore } from './peers.js';
 import { clearBusy, clearPending, codexThreadPath, markBusy, paneKey } from './markers.js';
 import { ensureStandingForum, renderMessages, standingForumId } from './standing.js';
 
@@ -34,11 +35,19 @@ export interface SendArgs {
 }
 
 /** The agent running a `clawo msg` command, and what it can do. */
+/** What a send did: handed to, waits for, and (a peer's member that said no) refused by, with why. */
+export interface Sent {
+  id: string;
+  delivered: string[];
+  queued: string[];
+  refused?: Array<{ to: string; reason: string }>;
+}
+
 export interface Caller {
   name: string;
   kind: 'session' | 'tty' | 'script';
-  send(a: SendArgs): Promise<{ id: string; delivered: string[]; queued: string[] }>;
-  reply(id: string, text: string): Promise<{ id: string; delivered: string[]; queued: string[] }>;
+  send(a: SendArgs): Promise<Sent>;
+  reply(id: string, text: string): Promise<Sent>;
   inbox(all: boolean): Promise<MessageView[]>;
   read(id: string): Promise<MessageView>;
   who(): Promise<MemberView[]>;
@@ -61,15 +70,42 @@ async function post(url: string, token: string, route: string, args: unknown): P
   return body;
 }
 
+/**
+ * A session's call that never reached clawo: its shell is in a sandbox that cuts the network (Codex's, Claude
+ * Code's `workspace-write`), or clawo is gone. The agent is told the channel that works from its turn: a
+ * `<new-forum-post>` block in its reply, which clawo posts for it.
+ */
+function unreachable(err: Error, block: string): Error {
+  return new Error(
+    `could not reach clawo from this shell (${err.message}): a sandbox that cuts the network stops \`clawo msg\` ` +
+      `here. Write the message in your reply instead, as a block clawo posts for you: ${block}`,
+    { cause: err },
+  );
+}
+
 function sessionCaller(env: NodeJS.ProcessEnv): Caller | undefined {
   const url = env.CLAWO_MEMBER_URL;
   const token = env.CLAWO_MEMBER_TOKEN;
   if (!url || !token) return undefined;
-  const call = (route: string, args: unknown = {}) => post(url, token, route, args);
-  const sent = (b: Record<string, unknown>) => ({
+  const call = async (route: string, args: unknown = {}) => {
+    try {
+      return await post(url, token, route, args);
+    } catch (err) {
+      // A refusal comes back from clawo; only a call that got no answer at all is the network.
+      if (!(err instanceof TypeError)) throw err;
+      const a = (args ?? {}) as { to?: string[]; id?: string };
+      const block =
+        route === 'msg/reply' && a.id
+          ? `<new-forum-post re="${a.id}">your answer</new-forum-post>`
+          : `<new-forum-post to="${a.to?.length ? a.to.join(',') : 'name'}">text</new-forum-post>`;
+      throw unreachable(err, block);
+    }
+  };
+  const sent = (b: Record<string, unknown>): Sent => ({
     id: String(b.id),
     delivered: (b.delivered as string[]) ?? [],
     queued: (b.queued as string[]) ?? [],
+    ...(Array.isArray(b.refused) && b.refused.length ? { refused: b.refused as Sent['refused'] } : {}),
   });
   return {
     name: env.CLAWO_MEMBER_NAME ?? '(this session)',
@@ -105,6 +141,8 @@ function someoneDelivers(forumId: string): boolean {
 function forumSender(forumId: string, messaging: Messaging) {
   const deliverNow = async (to: string[]): Promise<void> => {
     if (someoneDelivers(forumId)) return;
+    // A message to a peer's member is followed until it is answered: a deliverer that stays does it.
+    if (to.some((n) => messaging.peers.isOutboundMember(n))) spawnDeliverer();
     const terminals = to.filter((n) => readMembers(forumId)[n]?.kind === 'tty');
     if (!terminals.length) return;
     messaging.startTtyDelivery();
@@ -131,15 +169,10 @@ function forumSender(forumId: string, messaging: Messaging) {
       `nobody named '${n}' is on the forum, and no agent runs in a tmux target by that name (clawo msg who lists who is)`,
     );
   };
-  const sendAs = async (input: Parameters<Messaging['send']>[0]) => {
+  const sendAs = async (input: Parameters<Messaging['send']>[0]): Promise<Sent> => {
     const r = messaging.send(input, { kick: false });
     await deliverNow(r.post.direct ?? []);
-    const delivered: string[] = [];
-    const queued: string[] = [];
-    for (const n of r.post.direct ?? []) {
-      (pendingFor(forumId, n).pending.some((p) => p.id === r.post.id) ? queued : delivered).push(n);
-    }
-    return { id: r.post.id, delivered, queued };
+    return { id: r.post.id, ...messaging.outcome(r.post, r.post.direct ?? []) };
   };
   return { resolve, sendAs };
 }
@@ -158,6 +191,8 @@ async function ttyCaller(): Promise<Caller | undefined> {
   if (existing && existing.kind !== 'tty' && existing.host && pidAlive(existing.host.pid)) {
     name = `${name}~${paneKey(me.record.tty.pane)}`;
   }
+  // A name that starts with a peer's (`henry.x`) belongs to that peer's agents.
+  if (peerStore().collides(name)) name = `${name.replace(/\./g, '-')}~${paneKey(me.record.tty.pane)}`;
   upsertMember(forumId, { ...me.record, name });
   // A command agy runs for its model carries its language server's channel: written down for the pane.
   if (me.record.tty.agent === 'agy') noteAgyChannel(forumId, me.record.tty.pane, me.record.tty.agentPid, process.env);
@@ -166,14 +201,18 @@ async function ttyCaller(): Promise<Caller | undefined> {
   return {
     name,
     kind: 'tty',
-    send: async (a) =>
-      sendAs({
+    send: async (a) => {
+      const to = await Promise.all(a.to.map(resolve));
+      return sendAs({
         from: name,
-        to: await Promise.all(a.to.map(resolve)),
+        to,
         text: a.text,
+        // An answer to a message its recipient sent is a reply, as `clawo msg reply` sends it.
+        kind: messaging.answerKind(name, to, a.re),
         ...(a.summary ? { summary: a.summary } : {}),
         ...(a.re?.length ? { re: a.re } : {}),
-      }),
+      });
+    },
     reply: async (id, text) => {
       const asked = messaging.read(name, id);
       if (!asked || asked.from === name) throw new Error(`no message ${id} was sent to you`);
@@ -228,7 +267,7 @@ export function scriptCaller(label: string, env: NodeJS.ProcessEnv = process.env
     throw new Error(`--as ${JSON.stringify(label)}: a script's name is letters, digits, '.', '_' or '-' (at most 64)`);
   }
   const forumId = ensureStandingForum(standingForumId());
-  if (readMembers(forumId)[label] || isReservedForumName(label)) {
+  if (readMembers(forumId)[label] || isReservedForumName(label) || peerStore().collides(label)) {
     throw new Error(`--as ${label}: that is a member's name on the forum; a script names itself otherwise`);
   }
   const messaging = new Messaging({ forumId });
@@ -239,14 +278,13 @@ export function scriptCaller(label: string, env: NodeJS.ProcessEnv = process.env
   return {
     name: label,
     kind: 'script',
-    send: async (a) =>
-      sendAs({
-        from: label,
-        to: await Promise.all(a.to.map(resolve)),
-        text: a.text,
-        script: true,
-        ...(a.summary ? { summary: a.summary } : {}),
-      }),
+    send: async (a) => {
+      const to = await Promise.all(a.to.map(resolve));
+      // A peer's agent would be asked to answer someone who cannot read it.
+      const peer = to.find((n) => messaging.peers.isOutboundMember(n));
+      if (peer) throw new Error(`--as: a script cannot message ${peer}, another person's agent; it takes no answer`);
+      return sendAs({ from: label, to, text: a.text, script: true, ...(a.summary ? { summary: a.summary } : {}) });
+    },
     reply: onlySends,
     inbox: onlySends,
     read: onlySends,
@@ -281,9 +319,13 @@ export async function runDeliverer(opts: { idleMs?: number; log?: (msg: string) 
         continue;
       }
       await messaging.deliverToTerminals();
-      const waiting = Object.values(readMembers(forumId)).some(
-        (m) => m.kind === 'tty' && pendingFor(forumId, m.name).pending.length > 0,
-      );
+      // A peer's answer still awaited keeps this deliverer, as a message still waiting does.
+      const following = await messaging.deliverToPeers();
+      const waiting =
+        following ||
+        Object.values(readMembers(forumId)).some(
+          (m) => m.kind === 'tty' && pendingFor(forumId, m.name).pending.length > 0,
+        );
       if (waiting) idleSince = Date.now();
       else if (Date.now() - idleSince > idleMs) return;
     }
