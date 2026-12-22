@@ -3,6 +3,7 @@ import type { RunLedgerRow } from '../run-ledger.js';
 import { deployment, engineEnabled, featureEnabled } from '../deployment.js';
 import { ENGINE_TYPES } from '../types.js';
 import { getCodexDesktopRelay } from '../codex-desktop-relay.js';
+import { McpReceiptIndex } from './mcp-relations.js';
 import {
   HistoryIndex,
   clean,
@@ -48,6 +49,8 @@ export class Monitor {
   private files: LocalItem[] = [];
   private native: LocalItem[] = [];
   private ledger: RunLedgerRow[] = [];
+  private readonly mcp = new McpReceiptIndex();
+  private records = new Map<string, RunLedgerRow[]>();
   private lastLocal = 0;
   private lastDesktop = 0;
   private lastLedger = 0;
@@ -64,8 +67,9 @@ export class Monitor {
     const core = featureEnabled('core');
     const desktop = core && engineEnabled(DESKTOP);
     const relay = desktop ? this.relay() : {};
+    const refreshLocal = core && (force || now - this.lastLocal >= 12000);
     const local = async () => {
-      if (!core || (!force && now - this.lastLocal < 12000)) return;
+      if (!refreshLocal) return;
       const load = async (engine: 'codex-desktop' | 'claude' | 'agy') => {
         if (!engineEnabled(engine)) return [];
         try {
@@ -142,6 +146,7 @@ export class Monitor {
         },
       });
     }
+    if (desktop && refreshLocal) await this.mcp.refresh(index);
     this.sources = index;
   }
 
@@ -264,11 +269,14 @@ export class Monitor {
     for (const { info: s } of live) {
       for (const d of s.delegates ?? []) if ('runId' in d && d.runId) parents.set('run:' + d.runId, s.name);
     }
+    const { links, targets } = this.mcp.resolve(all, byName, this.ledger);
     const rowsBySession = new Map<string, RunLedgerRow[]>();
     for (const r of this.ledger) {
       if (!core) continue;
       if (r.parent && !all.has('run:' + r.parent)) continue;
-      const k = byName.get(r.session) ?? 'ledger:' + r.session;
+      const named = all.get(byName.get(r.session) ?? '');
+      const sameSession = named?.engine === r.engine && (!named.created || named.created <= Date.parse(r.ts));
+      const k = targets.get(r) ?? (sameSession ? named.key : 'ledger:' + r.session);
       if (!rowsBySession.has(k)) rowsBySession.set(k, []);
       rowsBySession.get(k)!.push(r);
     }
@@ -289,9 +297,21 @@ export class Monitor {
           tokens: records.reduce((n, r) => n + r.tokensIn + r.tokensOut, 0) || undefined,
           cost: records.reduce((n, r) => n + r.costUsd, 0),
         });
-        byName.set(last.session, k);
+        if (!byName.has(last.session)) byName.set(last.session, k);
       }
       const e = all.get(k)!;
+      if (links.has(k) && e.source === 'local') {
+        e.model ||= last.model;
+        e.turns ??= records.length;
+        e.cost ??= records.reduce((n, r) => n + r.costUsd, 0);
+        if (e.tokens == null) {
+          e.input = records.reduce((n, r) => n + r.tokensIn, 0);
+          e.output = records.reduce((n, r) => n + r.tokensOut, 0);
+          e.cached = records.reduce((n, r) => n + r.cachedTokens, 0);
+          e.tokens = e.input + e.output;
+          e.estimated = records.some((r) => r.tokensEstimated);
+        }
+      }
       if (last.delegatedBy && !parents.has(k)) parents.set(k, last.delegatedBy);
       if (last.parent && !e.parent) {
         e.parent = 'run:' + last.parent;
@@ -304,6 +324,20 @@ export class Monitor {
       if (entry && pk && key !== pk) {
         entry.parent = pk;
         entry.relation ??= '委派';
+      }
+    }
+    this.records = rowsBySession;
+    for (const [key, link] of links) {
+      const entry = all.get(key);
+      if (!entry || entry.parent || parents.has(key)) continue;
+      entry.parent = link.parent;
+      entry.relation = 'MCP 调用';
+      if (entry.source === 'local') {
+        entry.name = link.name;
+        if (link.stopped && entry.updated <= link.stopped && ['idle', 'history'].includes(entry.state)) {
+          entry.state = 'done';
+          entry.updated = link.stopped;
+        }
       }
     }
     const seen = new Set<string>();
@@ -339,7 +373,7 @@ export class Monitor {
       const useNative =
         entry.engine === DESKTOP &&
         relay?.configured &&
-        !entry.parent?.startsWith(DESKTOP + ':') &&
+        entry.relation !== '子智能体' &&
         (!cursor || cursor.startsWith('native:') || cursor.startsWith('items:'));
       try {
         if (useNative) {
@@ -385,11 +419,10 @@ export class Monitor {
         });
       }
     }
-    const records = this.ledger.filter((r) =>
+    const records =
       entry.source === 'workflow'
-        ? r.parent === entry.nativeId
-        : r.session === (entry.managed || entry.saved || entry.name),
-    );
+        ? this.ledger.filter((r) => r.parent === entry.nativeId)
+        : (this.records.get(key) ?? []);
     if (!cursor && !detail.items.length)
       detail.items = records
         .map(

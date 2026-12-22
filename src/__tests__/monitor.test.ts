@@ -1,5 +1,5 @@
 import { describe, it, vi, expect, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer, type AddressInfo } from 'node:net';
@@ -43,7 +43,168 @@ function host() {
   };
 }
 const relay = () => ({ configured: true, connected: true, executorThreadId: 'private-relay' });
+function mcpLog() {
+  const { root, index } = setup();
+  const file = join(root, '.codex', 'sessions', 'thread.jsonl');
+  vi.spyOn(index, 'codex').mockResolvedValue([
+    {
+      path: file,
+      root: dirname(file),
+      entry: {
+        key: 'codex-desktop:thread',
+        nativeId: 'thread',
+        engine: 'codex-desktop',
+        name: 'Caller',
+        source: 'local',
+        cwd: '/repo',
+        state: 'history',
+        updated: Date.now(),
+      },
+    },
+  ]);
+  const child = (id: string) =>
+    put(join(root, '.gemini', 'antigravity-cli', 'brain', id, '.system_generated', 'logs', 'transcript.jsonl'), [
+      { type: 'USER_INPUT', content: 'ping' },
+      { type: 'PLANNER_RESPONSE', content: 'pong' },
+    ]);
+  const time = Date.now() + 5000;
+  const event = (tool: string, offset: number, result: Record<string, unknown> = {}, server = 'clawo') => ({
+    type: 'event_msg',
+    payload: {
+      type: 'item_completed',
+      thread_id: 'thread',
+      started_at_ms: time + offset - 10,
+      completed_at_ms: time + offset,
+      item: {
+        type: 'McpToolCall',
+        status: 'completed',
+        server,
+        tool,
+        arguments: { name: 'worker' },
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, ...result }) }] },
+      },
+    },
+  });
+  const turn = (offset: number) => ({
+    session: 'worker',
+    engine: 'agy',
+    cwd: '/repo',
+    turn: 1,
+    ts: new Date(time + offset - 1).toISOString(),
+    tokensIn: 8,
+    tokensOut: 4,
+    cachedTokens: 0,
+    costUsd: 0.02,
+    ok: true,
+  });
+  return { file, index, child, event, turn, time };
+}
 describe('monitor projections', () => {
+  it('joins a stopped MCP child to its Desktop caller and native transcript, keeping a reused name separate', async () => {
+    const { file, index, child, event, turn, time } = mcpLog();
+    child('first');
+    child('second');
+    put(file, [
+      event('session_start', 0, { engine: 'agy', created: time, stats: { sessionId: 'temporary' } }),
+      event('session_send', 20, { sessionId: 'first', output: 'private answer' }),
+      event('session_send', 40, { sessionId: 'first' }),
+      event('session_stop', 60),
+      event('session_start', 80, { engine: 'agy', created: time + 80 }),
+      event('session_send', 100, { sessionId: 'second' }),
+      event('session_stop', 120),
+    ]);
+    const service = { ...host(), getRunLedger: () => ({ rows: [turn(-1000), turn(20), turn(40), turn(100)] }) };
+    const m = new Monitor(service as unknown as SessionManager, index, relay);
+    const { entries } = await m.snapshot();
+    expect(entries).toHaveLength(4);
+    expect(entries.filter((e) => e.parent === 'codex-desktop:thread')).toHaveLength(2);
+    expect(entries.find((e) => e.key === 'agy:first')).toMatchObject({
+      name: 'worker',
+      source: 'local',
+      relation: 'MCP 调用',
+      state: 'done',
+      tokens: 24,
+      cost: 0.04,
+      turns: 2,
+    });
+    expect(entries.find((e) => e.key === 'agy:second')).toMatchObject({ tokens: 12, turns: 1 });
+    expect(entries.find((e) => e.key === 'ledger:worker')?.parent).toBeUndefined();
+    expect((await m.detail('ledger:worker'))?.items).toHaveLength(1);
+    expect((await m.detail('agy:first'))?.items.map((i) => i.text)).toEqual(['ping', 'pong']);
+    expect(JSON.stringify(entries)).not.toContain('private answer');
+  });
+  it('ignores quoted, failed and unrelated calls, then detects an appended receipt without a ledger or import', async () => {
+    const { file, index, child, event } = mcpLog();
+    child('native');
+    const send = event('session_send', 40, { sessionId: 'native' });
+    put(file, [
+      { type: 'event_msg', payload: { type: 'user_message', message: JSON.stringify(send) } },
+      { ...send, payload: { ...send.payload, thread_id: 'different' } },
+      event('session_send', 10, { sessionId: 'native' }, 'other'),
+      event('session_send', 20, { sessionId: 'native', ok: false }),
+      event('engine_quota', 30, { sessionId: 'native' }),
+    ]);
+    const m = new Monitor(host() as unknown as SessionManager, index, relay);
+    const parent = async () => (await m.snapshot()).entries.find((e) => e.key === 'agy:native')?.parent;
+    expect(await parent()).toBeUndefined();
+    const row = JSON.stringify(send);
+    appendFileSync(file, row.slice(0, 100));
+    const now = vi.spyOn(Date, 'now');
+    const start = Date.now();
+    try {
+      now.mockReturnValue(start + 15000);
+      expect(await parent()).toBeUndefined();
+      appendFileSync(file, row.slice(100) + '\n');
+      now.mockReturnValue(start + 30000);
+      expect(await parent()).toBe('codex-desktop:thread');
+      put(file, []);
+      now.mockReturnValue(start + 45000);
+      expect(await parent()).toBeUndefined();
+    } finally {
+      now.mockRestore();
+    }
+  });
+  it('uses the exact managed creation time and preserves explicit delegation over an MCP association', async () => {
+    const { file, index, event, time } = mcpLog();
+    put(file, [event('session_start', 0, { engine: 'agy', created: time })]);
+    const worker = { name: 'worker', engine: 'agy', created: new Date(time).toISOString(), stats: {}, delegatedBy: '' };
+    const service = {
+      ...host(),
+      monitorSessions: () =>
+        [worker, { name: 'lead', engine: 'claude', stats: {} }].map((info) => ({ info, busy: false, updated: time })),
+    };
+    const m = new Monitor(service as unknown as SessionManager, index, relay);
+    const find = async () => (await m.snapshot()).entries.find((e) => e.key === 'managed:worker');
+    expect(await find()).toMatchObject({ parent: 'codex-desktop:thread', relation: 'MCP 调用' });
+    worker.delegatedBy = 'lead';
+    expect(await find()).toMatchObject({ parent: 'managed:lead', relation: '委派' });
+    worker.delegatedBy = '';
+    worker.created = new Date(time + 1).toISOString();
+    expect((await find())?.parent).toBeUndefined();
+  });
+  it('finds older receipts across refreshes and links only the corresponding ledger turn when no transcript remains', async () => {
+    const { file, index, event, turn } = mcpLog();
+    put(file, [
+      event('session_start', 0, { engine: 'agy' }),
+      event('session_send', 20, { sessionId: 'past' }),
+      ...Array.from({ length: 65 }, () => ({ message: 'x'.repeat(65536) })),
+      event('session_stop', 30),
+    ]);
+    const service = { ...host(), getRunLedger: () => ({ rows: [turn(20), turn(90)] }) };
+    const m = new Monitor(service as unknown as SessionManager, index, relay);
+    const initial = await m.snapshot();
+    expect(initial.entries.some((e) => e.parent)).toBe(false);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(initial.updated + 15000);
+    try {
+      const { entries } = await m.snapshot();
+      const child = entries.find((e) => e.parent === 'codex-desktop:thread')!;
+      expect(child).toMatchObject({ source: 'ledger', relation: 'MCP 调用', turns: 1, tokens: 12 });
+      expect((await m.detail(child.key))?.items).toHaveLength(1);
+      expect(entries.find((e) => e.key === 'ledger:worker')).toMatchObject({ turns: 1 });
+    } finally {
+      clock.mockRestore();
+    }
+  });
   it('merges desktop and managed identities and links delegated sessions without importing anything', async () => {
     const { index } = setup();
     const mock = host();

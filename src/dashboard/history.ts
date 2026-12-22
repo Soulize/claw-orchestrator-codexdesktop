@@ -128,7 +128,7 @@ async function list(dir: string, dirs = false) {
     return [];
   }
 }
-function json(s: string): Row {
+export function json(s: string): Row {
   try {
     return obj(JSON.parse(s));
   } catch {
@@ -147,13 +147,17 @@ function activity(kind: Activity['kind'], text: unknown, at?: number, extra?: Pa
   return { kind, text: clean(text), at, ...extra };
 }
 
-/** Read whole records backwards. An unbounded JSONL file never enters memory. */
-async function windowAt(file: string, root: string, end?: number, bytes = 1024 * 1024) {
+export async function openHistoryFile(file: string, root: string) {
   const [real, base] = await Promise.all([fs.realpath(file), fs.realpath(root)]);
   const rel = path.relative(base, real);
   if (rel.startsWith('..') || path.isAbsolute(rel) || !rel.endsWith('.jsonl'))
     throw new Error('会话文件不在已知目录内');
-  const handle = await fs.open(real, 'r');
+  return fs.open(real, 'r');
+}
+
+/** Read whole records backwards. An unbounded JSONL file never enters memory. */
+async function windowAt(file: string, root: string, end?: number, bytes = 1024 * 1024) {
+  const handle = await openHistoryFile(file, root);
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) throw new Error('会话文件不可用');
