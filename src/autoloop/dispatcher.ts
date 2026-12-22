@@ -19,6 +19,7 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { deployment } from '../deployment.js';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -427,6 +428,10 @@ export class ClaudeAgentDispatcher extends EventEmitter implements AgentDispatch
 
     const promptPath = config.plannerPromptPath ?? resolveDefaultPlannerPrompt();
     this.plannerSystemPrompt = fs.readFileSync(promptPath, 'utf-8');
+    const targets = deployment()?.engines.filter((e) => e !== 'acp' && e !== 'a2a');
+    if (targets) {
+      this.plannerSystemPrompt += `\n\nFor spawn_subagents, select coder_engine and reviewer_engine only from ${targets.join(', ')}. Omit these fields to inherit the assigned role engines.`;
+    }
     this.coderSystemPrompt = fs.readFileSync(config.coderPromptPath ?? resolveDefaultCoderPrompt(), 'utf-8');
     this.reviewerSystemPrompt = fs.readFileSync(config.reviewerPromptPath ?? resolveDefaultReviewerPrompt(), 'utf-8');
     this.plannerSelection = {

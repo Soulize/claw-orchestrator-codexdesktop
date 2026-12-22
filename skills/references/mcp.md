@@ -359,6 +359,18 @@ and remove its `CLAWO_MCP_TOOLS` setting to offer all 76.
   restarting those processes with matching profiles. Check `tools/list` and `engine_capabilities`
   to see the active selection. Engine software and sign-in are managed on the host.
 
+### What the model sees
+
+The MCP initialization response describes the tool groups available on this connection and,
+for engine selection, the deployed engine IDs. Tool descriptions, nested parameter help,
+examples and input choices use the active profile. A narrower `CLAWO_MCP_TOOLS` selection
+also removes directions to call omitted companion tools. The shared server retains its own
+deployment for other clients. The tool list can be refreshed by reconnecting the host.
+
+Delegation tools, reply blocks, swarm instructions and the Autoloop planner use deployed
+targets. A session can narrow these targets further. The manager checks the resolved engine
+before launch even if the client ignores the schema or sends a previously saved request.
+
 ## Tool filtering
 
 A set of 103 tools is a lot for a small context window. Reduce noise either at the host level (most hosts have an `include` / `exclude` filter — see Hermes example above) or at the server level via `CLAWO_MCP_TOOLS`:

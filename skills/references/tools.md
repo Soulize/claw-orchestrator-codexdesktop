@@ -2,6 +2,9 @@
 
 The default catalog has 103 tools. A [deployment profile](./mcp.md#deployment-profiles) selects the engines and tool groups for OpenClaw, `clawo-mcp` and the shared HTTP `/tool/<name>` route. Engine choices in the tool schemas reflect the deployment. The session manager checks engine selection again when starting a session.
 
+The deployment also determines which engine examples and follow-up actions appear in tool
+descriptions. Each MCP connection receives [guidance for its own tool list](./mcp.md#what-the-model-sees).
+
 ## Codex Desktop (14)
 
 These 14 tools belong to the `@codex-desktop` MCP toolset. Use

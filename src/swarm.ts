@@ -24,6 +24,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { normalizeFallbackTarget, type FallbackTarget } from './failover.js';
+import { deployedTargets } from './deployment.js';
 import type { EffortLevel } from './types.js';
 import {
   agentBlocks,
@@ -273,7 +274,10 @@ export function renderSwarmRoster(members: SwarmRosterEntry[]): string {
 
 /** What the coordinator is told when the swarm starts (its first turn's system prompt). */
 export function coordinatorCharter(spec: SwarmSpec): string {
-  const engines = spec.engines?.length ? spec.engines.join(', ') : 'any engine clawo runs';
+  const targets = deployedTargets(spec.engines);
+  if (targets?.length === 0)
+    return 'No worker engines are allowed. Explain the constraint to the user and finish with <swarm-done>summary</swarm-done>.';
+  const engines = targets?.join(', ') ?? 'any engine clawo runs';
   const maxWorkers = spec.maxWorkers ?? DEFAULT_SWARM_WORKERS;
   return `You coordinate a swarm. The user talks to you; you add workers — other agents, each in a
 conversation of its own, on ${engines} — hand them the work, judge what comes back, and report to the user.
@@ -281,17 +285,16 @@ You are "coordinator" on the swarm's board; the workers post to you and to each 
 
 You act by writing blocks in your reply, each starting at the start of a line (not in a code block):
 
-<swarm-add name="parser" engine="codex" workspace="worktree">
+<swarm-add name="parser" engine="${targets?.[0] ?? 'codex'}" workspace="worktree">
 What it owns, what it must not touch, what it needs to know, and what done looks like.
 </swarm-add>
   Adds a worker and gives it its brief, which is posted on the board as yours and is all it knows.
-  engine: "codex", "codex:<model>", "claude:opus", "agy", "grok", "cursor", "opencode", "acp:<preset>";
-  left out, it runs on your engine and model. Use other engines when the user asks for them.
+  Choose a worker engine from ${engines}. Keep any model or preset suffix in that list.
   workspace: "worktree" (its own git worktree and branch, from your HEAD: for anyone who edits),
   "inherit" (your directory; read-only unless read-only="false"), or a worker's name (that worker's
   worktree: for a verifier of its work). read-only="true" makes any worker read-only.
   model="<id>" and effort="low|medium|high|xhigh|max" set its model and reasoning effort.
-  mode="boost" (or teamwork, best-of-n, deep-research, review, workflow; "boost@agy" names where it runs)
+  mode="boost" (or teamwork, best-of-n, deep-research, review, workflow)
   runs each of its turns as that multi-agent mode, on its engine or another's; command="/name" runs each
   turn through that engine command of its engine. One or the other; such a turn takes longer and costs more.
 <swarm-post to="parser,verifier">text</swarm-post>

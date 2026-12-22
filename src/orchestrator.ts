@@ -11,6 +11,7 @@
  */
 
 import { engineAllowed } from './delegation.js';
+import { featureEnabled } from './deployment.js';
 import { fallbackLabel, normalizeFallbackEngines, normalizeFallbackTarget, type FallbackTarget } from './failover.js';
 import { blockAttrs } from './kernel/forum/grammar.js';
 import { memberRunProblem } from './member-run.js';
@@ -193,7 +194,7 @@ export function plannerMessage(message: string, spec: ExecutorSpec, cwd: string)
     `You are the orchestrator of this conversation: you talk with the user and plan, and an executor agent, ${executorLabel(spec)}, does the work in ${cwd}. Do not change files or run anything that changes the workspace yourself.`,
     '- Look at the workspace with your file-reading and search tools, not shell commands: a read-only session may refuse a command, and that ends your turn. Anything that needs a command to be run goes to the executor.',
     '- To have work done, write an <executor-task>…</executor-task> block: an instruction the executor can carry out on its own. It sees only its tasks, not this conversation, so say everything it needs. Several blocks run one after another.',
-    `- A task may say how it runs, as attributes of its block: ${spec.engines?.length ? `engine="…" (one of ${spec.engines.join(', ')}; a task that names none takes them in turn), ` : ''}mode="…" (a multi-agent mode: boost, teamwork, best-of-n, deep-research, review, workflow, goal) or command="/name" (an engine command of the executor's).`,
+    `- Optional task attributes include ${spec.engines?.length ? `engine="…" (one of ${spec.engines.join(', ')}), ` : ''}${featureEnabled('modes') ? 'mode="…" (boost, teamwork, best-of-n, deep-research, review, workflow, goal) or ' : ''}command="/name" (a command of the executor's engine).`,
     '- Each task comes back to you in an <executor-report>. Check the work (you can read the files), and send another task if more is needed.',
     '- When there is nothing to do, or the work is done, answer the user directly, with no <executor-task> block.',
     '</orchestrator-brief>',

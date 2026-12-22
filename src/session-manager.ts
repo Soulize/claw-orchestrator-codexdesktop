@@ -242,6 +242,7 @@ import { withFileLock } from './kernel/file-lock.js';
 import { Messaging, type SessionHost as MessagingHost, type TurnInbox } from './messaging/index.js';
 import { compileSafeRegex, sanitizeCwd, validateImagePaths, validateName } from './validation.js';
 import { defaultEngine, modeDefaults, sessionDefaults } from './clawo-config.js';
+import { IMAGE_ENGINES, AGENT_DEFINITION_ENGINES } from './tool-guidance.js';
 import {
   checkDeploymentOptions,
   deployedTargets,
@@ -265,12 +266,6 @@ import {
 } from './capability-fallbacks.js';
 import { knownEngineVersion, noteEngineVersion, pendingEngineVersion, versionCommandOf } from './provenance.js';
 import { describeCapabilities, probeEngineCapabilities, type EngineCapabilities } from './engine-capabilities.js';
-
-/**
- * Engines whose wrapper passes `SendOptions.images` to the model. An `a2a` agent takes them when its card
- * does, an `acp` agent when it declares `promptCapabilities.image`; each session refuses them otherwise.
- */
-const IMAGE_ENGINES = new Set<string>(['claude', 'codex', 'codex-app', 'grok', 'opencode', 'cursor', 'a2a', 'acp']);
 
 /**
  * Engines whose sessions can run read-only: an orchestrated session's planner
@@ -402,14 +397,6 @@ function failoverStartConfig(config: SessionConfig, target: FallbackTarget, from
 function channelsOf(engine: EngineType, config: Partial<SessionConfig>): DelegationChannel[] {
   return delegationChannels(engine, config, readsOnly({ ...config, engine }));
 }
-
-/**
- * The engines whose wrappers pass subagent definitions (`agents`) on: Claude
- * Code and grok as `--agents`, Cursor as a plugin directory of the session's
- * own. The others (agy, Codex, codex-app, OpenCode, ACP, A2A, custom engines)
- * have no way to, and would run without them.
- */
-const AGENT_DEFINITION_ENGINES: ReadonlySet<EngineType> = new Set(['claude', 'grok', 'cursor']);
 
 /** Why `agents` cannot be used on `engine`, or undefined when it can or none are given. */
 function agentsUnsupported(engine: EngineType, agents: unknown, fromDefaults: boolean): string | undefined {
@@ -668,6 +655,7 @@ import {
   DEFAULT_DELEGATION_CHILDREN,
   DEFAULT_DELEGATION_DEPTH,
   DELEGATE_READ_ONLY_ENV,
+  delegateScope,
   DELEGATE_SERVER,
   DELEGATE_TOOLS,
   MEMBER_SERVER,
@@ -3478,6 +3466,9 @@ export class SessionManager {
               ? {
                   CLAWO_DELEGATE_URL: url,
                   CLAWO_DELEGATE_TOKEN: endpoint.token(name),
+                  CLAWO_DELEGATE_SCOPE: JSON.stringify(
+                    delegateScope(typeof config.delegation === 'object' ? config.delegation : {}),
+                  ),
                   ...(readOnly ? { [DELEGATE_READ_ONLY_ENV]: '1' } : {}),
                 }
               : {}),
@@ -3737,8 +3728,15 @@ export class SessionManager {
 
     const target =
       args.engine === undefined || args.engine === null || args.engine === '' ? undefined : delegateTarget(args.engine);
-    if (!target && !opts)
-      throw new Error('engine must name an engine, e.g. "codex" or "codex:gpt-5.5", or give a mode');
+    if (!target && !opts) {
+      const choices = deployedTargets(spec.engines);
+      throw new Error(
+        choices
+          ? `engine must name an engine from ${choices.join(', ')}`
+          : 'engine must name an engine, e.g. "codex" or "codex:gpt-5.5", or give a mode',
+      );
+    }
+    if (target) requireEngine(target.engine);
     if (target && !engineAllowed(target, spec.engines)) {
       throw new Error(`session '${parent}' delegates only to ${spec.engines!.join(', ')}`);
     }

@@ -43,6 +43,8 @@ import { TOOL_ANNOTATIONS } from '../src/mcp-annotations.js';
 import { ClawMcpBridgeClient, normalizeClawToolResult } from '../src/mcp-bridge-client.js';
 import { progressUpdates } from '../src/mcp-progress.js';
 import { MCP_TOOLSET_NAMES, selectMcpTools } from '../src/mcp-toolsets.js';
+import { deployment } from '../src/deployment.js';
+import { catalogInstructions, scopeReferences } from '../src/tool-guidance.js';
 import type { ToolUpdate } from '../src/turn-stream.js';
 
 const { default: plugin, SessionManager, toolsFor } = await import('../src/index.js');
@@ -133,7 +135,9 @@ const selection = selectMcpTools(
   process.env.CLAWO_MCP_TOOLS,
   captured.map((t) => t.name),
 );
-const tools = captured.filter((t) => selection.names.has(t.name));
+const tools = captured
+  .filter((t) => selection.names.has(t.name))
+  .map((tool) => (selection.names.size === captured.length ? tool : scopeReferences(tool, selection.names)));
 
 // Each entry that names nothing is reported, so a misspelt or removed name does not
 // drop a tool silently while the rest of the list still matches.
@@ -166,7 +170,13 @@ function pkgVersion(): string {
 
 const PKG_VERSION = pkgVersion();
 
-const server = new Server({ name: 'claw-orchestrator', version: PKG_VERSION }, { capabilities: { tools: {} } });
+const server = new Server(
+  { name: 'claw-orchestrator', version: PKG_VERSION },
+  {
+    capabilities: { tools: {} },
+    instructions: catalogInstructions(selection.names, deployment()),
+  },
+);
 
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: tools.map((t) => ({

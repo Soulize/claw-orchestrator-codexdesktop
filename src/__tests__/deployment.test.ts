@@ -10,6 +10,11 @@ import { quotaEngines } from '../engine-quota.js';
 import { MCP_TOOLSETS, selectMcpTools } from '../mcp-toolsets.js';
 import { SESSION_START_PROPERTIES } from '../session-params.js';
 import { ENGINE_TYPES } from '../types.js';
+import { catalogInstructions, scopeReferences } from '../tool-guidance.js';
+import { delegateScope, delegateTools, delegationBrief } from '../delegation.js';
+import { coordinatorCharter } from '../swarm.js';
+import { plannerMessage } from '../orchestrator.js';
+import { applyPlannerToolCalls, type PlannerToolEffects } from '../autoloop/planner-tools.js';
 
 const engines = ['claude', 'codex-desktop', 'agy'];
 const profile = { engines, features: { core: true, messaging: true, modes: true, autoloop: true, ultraapp: false } };
@@ -31,6 +36,65 @@ afterEach(() => {
 });
 
 describe('deployment profiles', () => {
+  it('builds client instructions and all nested help from the actual catalog', () => {
+    useProfile();
+    const tools = toolsFor({} as SessionManager);
+    const names = new Set(tools.keys());
+    const instructions = catalogInstructions(names, deployment());
+    expect(instructions).toContain(engines.join(', '));
+    expect(instructions).toContain('codex_desktop_wait');
+    const text = JSON.stringify([instructions, ...tools.values()]);
+    expect(text).not.toMatch(
+      /codex-app|codex_(?!desktop_)|\bgrok\b|\bopencode\b|\bacp\b|\ba2a\b|[Cc]ustom[Ee]ngine|ultraapp|[Cc]ursor [Aa]gent|codex exec/i,
+    );
+    expect(text).toContain('codex-desktop');
+    expect(text).toContain('claude');
+    const only = new Set(['codex_desktop_wait']);
+    expect(catalogInstructions(only, deployment())).not.toMatch(/claude|agy|codex_desktop_submit|modes|autoloop/);
+    const wait = tools.get('codex_desktop_wait')!;
+    expect(JSON.stringify(scopeReferences(wait, only))).not.toContain('codex_desktop_submit');
+    expect(JSON.stringify(wait)).toContain('codex_desktop_submit');
+    expect(catalogInstructions(new Set(), deployment())).toMatch(/No tools/);
+  });
+
+  it('honours narrower per-session delegation choices and removes disabled mode guidance', () => {
+    useProfile({ engines: ['agy'], features: { modes: false, messaging: false, autoloop: false, ultraapp: false } });
+    const tools = toolsFor({} as SessionManager);
+    const help = JSON.stringify([...tools.values()]);
+    expect(help).not.toMatch(/claude|codex|ultraapp|autoloop|workflow_|msg_send|grok|opencode/i);
+    expect(tools.get('session_start')!.parameters.properties).toMatchObject({
+      executor: { description: expect.stringContaining('engine[:model]') },
+      orchestratorRoles: { properties: { executor: { description: expect.stringContaining('model ID') } } },
+    });
+    expect(delegationBrief(['blocks', 'shell'], {})).toContain('engine="agy"');
+    expect(delegationBrief(['blocks', 'shell'], {})).not.toMatch(/--mode|mode=|codex/);
+    expect(plannerMessage('hello', { engine: 'agy' }, '.')).not.toContain('mode="');
+    const delegate = delegateTools(delegateScope({})).find((t) => t.name === 'delegate')!;
+    expect(delegate.inputSchema.properties).not.toHaveProperty('mode');
+    expect(delegate.inputSchema.required).toContain('engine');
+    useProfile();
+    const scoped = delegateScope({ engines: ['agy', 'grok'], modes: ['review'] });
+    expect(scoped).toEqual({ engines: ['agy'], modes: ['review'] });
+    const guidance = JSON.stringify(delegateTools(scoped));
+    expect(guidance).toContain('agy');
+    expect(guidance).not.toMatch(/codex|grok|claude|boost/);
+    const charter = coordinatorCharter({ engines: ['claude:opus'] });
+    expect(charter).toContain('engine="claude:opus"');
+    expect(charter).not.toMatch(/codex|grok|agy|cursor/);
+  });
+
+  it('rejects an unavailable role before the planner launches subagents', async () => {
+    useProfile();
+    const spawnSubagents = vi.fn();
+    const result = await applyPlannerToolCalls(
+      [{ tool: 'spawn_subagents', args: { coder_engine: 'grok' } }],
+      { spawnSubagents } as unknown as PlannerToolEffects,
+      0,
+    );
+    expect(result.errors[0].error).toMatch(/disabled by this deployment/);
+    expect(spawnSubagents).not.toHaveBeenCalled();
+  });
+
   it('keeps the unconfigured registry intact and intersects the client filter with the deployment', () => {
     const manager = {} as SessionManager;
     expect(toolsFor(manager).size).toBe(103);

@@ -21,6 +21,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { deployedTargets, featureEnabled } from './deployment.js';
 import { normalizeFallbackTarget, type FallbackTarget } from './failover.js';
 import { mcpServersUnsupported } from './mcp-servers.js';
 import { MODE_VERBS, modeVerbOf, type ModeVerb, type NativeModes } from './modes.js';
@@ -235,8 +236,10 @@ export function delegationChannels(
  * each channel it has, the modes it may run, and the engines it may use.
  */
 export function delegationBrief(channels: DelegationChannel[], spec: DelegationSpec): string {
-  const engines = spec.engines?.length ? spec.engines.join(', ') : 'any engine clawo runs';
-  const modes = allowedModes(spec);
+  const { engines: targets, modes } = delegateScope(spec);
+  const engines = targets ? targets.join(', ') : 'any engine clawo runs';
+  if (targets?.length === 0) return 'There are no eligible child engines for this session. Do not start a delegate.';
+  const example = targets?.[0] ?? 'codex';
   const lines = [
     `You can hand work to other agents — on ${engines} — and get their result back. An agent works in this`,
     'directory and does not see this conversation: give it everything it needs. An agent you name keeps its',
@@ -247,12 +250,12 @@ export function delegationBrief(channels: DelegationChannel[], spec: DelegationS
       `A task can also run as a mode: ${modes.join(', ')} (natively where an engine has it, else clawo's own version).`,
     );
   }
-  lines.push("A task can go through one of an engine's own commands, e.g. /boost on agy.");
+  lines.push('A task can go through one command supported by its engine. Choose either a task or a command.');
   if (channels.includes('shell')) {
     lines.push(
       '',
       'From your shell:',
-      '  clawo delegate <engine> "task" [--mode <verb>] [--command /name] [--name <name>] [--wait <seconds>]',
+      `  clawo delegate <engine> "task"${modes.length ? ' [--mode <verb>]' : ''} [--command /name] [--name <name>] [--wait <seconds>]`,
       `    prints the reply, or "running" with the agent's name when it takes longer than --wait (default ${DEFAULT_DELEGATE_WAIT_SECONDS}).`,
       '  clawo delegate wait <name> · clawo delegate send <name> "next task" · clawo delegate list · clawo delegate stop <name>',
     );
@@ -261,8 +264,8 @@ export function delegationBrief(channels: DelegationChannel[], spec: DelegationS
     lines.push(
       '',
       `${channels.includes('shell') ? 'Or in' : 'In'} your reply, with a block at the start of a line (not in a code block):`,
-      '  <delegate name="reviewer" engine="codex" mode="review" command="/name" timeout-minutes="30">the task</delegate>',
-      '    (each attribute optional; with a mode the engine may be left out)',
+      `  <delegate name="reviewer" engine="${example}" timeout-minutes="30">the task</delegate>`,
+      ...(modes.length ? [`    (optional mode="${modes[0]}" selects a mode and may omit engine)`] : []),
       '  <delegate-send name="reviewer">the next task</delegate-send>',
       '  <delegate-wait name="reviewer"/>',
       '  <delegate-stop name="reviewer"/>',
@@ -543,3 +546,39 @@ export const DELEGATE_TOOLS = [
 ];
 
 export type DelegateToolName = (typeof DELEGATE_TOOLS)[number]['name'];
+
+/** Only send the effective choices to the member MCP process. Never forward a
+ * whole session configuration or a contract in the tool catalog. */
+export function delegateScope(spec: DelegationSpec) {
+  return { engines: deployedTargets(spec.engines), modes: featureEnabled('modes') ? allowedModes(spec) : [] };
+}
+
+export function delegateTools(scope: ReturnType<typeof delegateScope>) {
+  const { engines, modes } = scope;
+  const targets = engines?.join(', ') ?? 'any available engine';
+  return DELEGATE_TOOLS.filter((tool) => tool.name !== 'delegate' || engines?.length !== 0).map((tool) => {
+    const inputSchema: { type: 'object'; properties: Record<string, unknown>; required?: readonly string[] } =
+      structuredClone(tool.inputSchema);
+    const fields = inputSchema.properties;
+    if (fields.command) fields.command = { type: 'string', description: 'A command supported by the selected engine.' };
+    if (tool.name !== 'delegate') return { ...tool, inputSchema };
+    fields.engine = {
+      type: 'string',
+      description: `Select from ${targets}. Keep any specified model or preset suffix.`,
+    };
+    if (modes.length)
+      fields.mode = {
+        type: 'string',
+        description: `Choose ${modes.join(', ')}. Use a verb, verb@route or JSON options. Use only the permitted engines. Omit command when choosing a mode.`,
+      };
+    else {
+      delete fields.mode;
+      inputSchema.required = ['task', 'engine'];
+    }
+    return {
+      ...tool,
+      inputSchema,
+      description: `Delegate a self-contained task in this directory. Allowed targets are ${targets}. A named agent keeps its conversation. If the reply is pending, use delegate_wait.`,
+    };
+  });
+}

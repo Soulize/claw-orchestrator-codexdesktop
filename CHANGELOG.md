@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Deployment profiles
+
+- Generate MCP instructions and parameter help from the enabled engines and the tools exposed
+  on the connection. Delegation, swarm and Autoloop guidance follows the selected engines.
+- Integrate upstream 8.15.1 while retaining native Windows Desktop sessions.
+
 ### Added
 
 - `codex-desktop`: native Windows Microsoft Store Codex sessions through the public-reference

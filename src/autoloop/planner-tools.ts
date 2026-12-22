@@ -20,6 +20,7 @@
  */
 
 import { ENGINE_TYPES, type EngineType } from '../types.js';
+import { requireEngine } from '../deployment.js';
 import { type AnyAutoloopMessage, Msg, type PushChannel, type PushLevel } from './messages.js';
 
 export type PlannerToolName =
@@ -224,6 +225,7 @@ function preparePlannerCall(call: PlannerToolCall, iter: number): PreparedPlanne
         if (value === 'acp' || value === 'a2a') {
           throw new Error(`spawn_subagents ${field} '${value}' is not supported by Autoloop`);
         }
+        if (value !== undefined) requireEngine(value as EngineType);
       }
       for (const field of ['coder_model', 'reviewer_model'] as const) {
         const value = raw[field];

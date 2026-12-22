@@ -20,7 +20,8 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { DELEGATE_READ_ONLY_ENV, DELEGATE_TOOLS } from '../src/delegation.js';
+import { DELEGATE_READ_ONLY_ENV, delegateScope, delegateTools } from '../src/delegation.js';
+import { featureEnabled } from '../src/deployment.js';
 import { MSG_TOOLS, msgRoute } from '../src/messaging/tools.js';
 
 const delegateUrl = process.env.CLAWO_DELEGATE_URL ?? '';
@@ -29,7 +30,11 @@ const memberUrl = process.env.CLAWO_MEMBER_URL ?? '';
 const memberToken = process.env.CLAWO_MEMBER_TOKEN ?? '';
 const readOnly = process.env[DELEGATE_READ_ONLY_ENV] === '1';
 const delegates = !!(delegateUrl && delegateToken);
-const messages = process.env.CLAWO_MEMBER_TOOLS === '1' && !!(memberUrl && memberToken);
+const messages = featureEnabled('messaging') && process.env.CLAWO_MEMBER_TOOLS === '1' && !!(memberUrl && memberToken);
+const scope = process.env.CLAWO_DELEGATE_SCOPE
+  ? (JSON.parse(process.env.CLAWO_DELEGATE_SCOPE) as ReturnType<typeof delegateScope>)
+  : delegateScope({});
+const delegated = delegateTools(scope);
 /** Said on every delegation tool of a read-only session, whose agent may otherwise take a delegation for an action. */
 const READ_ONLY_NOTE =
   'This session is read-only, and so is every agent it delegates to: they read, search and answer, and change no file, so delegating is a read-only action.';
@@ -42,7 +47,7 @@ const server = new Server(
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [
     ...(delegates
-      ? DELEGATE_TOOLS.map((t) => ({
+      ? delegated.map((t) => ({
           name: t.name,
           description: readOnly ? `${t.description} ${READ_ONLY_NOTE}` : t.description,
           inputSchema: t.inputSchema,
@@ -73,7 +78,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
   const name = req.params.name;
   const args = (req.params.arguments ?? {}) as Record<string, unknown>;
   try {
-    if (delegates && DELEGATE_TOOLS.some((t) => t.name === name)) {
+    if (delegates && delegated.some((t) => t.name === name)) {
       return await call(delegateUrl, delegateToken, name, args);
     }
     if (messages && MSG_TOOLS.some((t) => t.name === name)) {

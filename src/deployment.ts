@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ENGINE_TYPES, type EngineType } from './types.js';
 import { MCP_TOOLSETS } from './mcp-toolsets.js';
+import { AGENT_DEFINITION_ENGINES, IMAGE_ENGINES, deploymentField } from './tool-guidance.js';
 
 const FEATURES = ['core', 'messaging', 'modes', 'autoloop', 'ultraapp'] as const;
 type Feature = (typeof FEATURES)[number];
@@ -214,11 +215,17 @@ export function routeEnabled(path: string): boolean {
 }
 
 /** An engine-specific option is useful if at least one of its consumers is present. */
-function fieldEnabled(key: string, policy: Deployment): boolean {
+function fieldEnabled(key: string, policy: Deployment, tool: string): boolean {
   const has = (engine: EngineType) => policy.engines.includes(engine);
   if (/^(acpAgent|synthesisAcpAgent|acpMode)$/.test(key)) return has('acp');
   if (/^(a2aAgent|synthesisA2aAgent)$/.test(key)) return has('a2a');
-  if (/custom_engine$|customengine(ref)?$/i.test(key)) return has('custom');
+  if (/custom_engine$|customengine(refs?)?$/i.test(key)) return has('custom');
+  if (tool === 'session_start' && key === 'agents') return policy.engines.some((e) => AGENT_DEFINITION_ENGINES.has(e));
+  if (tool === 'session_send' && key === 'images') return policy.engines.some((e) => IMAGE_ENGINES.has(e));
+  if (key === 'addDir')
+    return policy.engines.some((e) => ['claude', 'codex', 'codex-app', 'agy', 'cursor', 'grok'].includes(e));
+  if (key === 'disableSlashCommands') return has('agy') || has('claude') || has('grok');
+  if (key === 'sessionName') return has('claude') || has('codex-app') || has('opencode');
   if (key.startsWith('desktop')) return has('codex-desktop');
   if (['codexProfile', 'ignoreUserConfig', 'ignoreRules'].includes(key)) return has('codex');
   if (['codexConfig', 'codexFeatures'].includes(key)) return has('codex') || has('codex-app');
@@ -229,6 +236,8 @@ function fieldEnabled(key: string, policy: Deployment): boolean {
   if (key === 'mcpServers')
     return ['claude', 'codex', 'codex-app', 'cursor', 'opencode', 'acp'].some((e) => has(e as EngineType));
   if (key === 'messaging') return policy.features.messaging;
+  if (tool === 'codex_resume' && key === 'last') return has('codex');
+  if (tool === 'session_start' && ['tools', 'bare', 'outputStyle'].includes(key)) return has('claude');
   if (['swarm', 'mode', 'modes'].includes(key)) return policy.features.modes;
   if (key === 'ultracode') return has('claude') && policy.features.modes;
   if (
@@ -267,10 +276,12 @@ export function deployedSchema(name: string, original: Fields, policy: Deploymen
     if (!object(node.properties)) return;
     for (const [key, field] of Object.entries(node.properties)) {
       if (!object(field)) continue;
-      if (!(key === 'mode' && name === 'codex_desktop_threads') && !fieldEnabled(key, policy)) {
+      if (!(key === 'mode' && name === 'codex_desktop_threads') && !fieldEnabled(key, policy, name)) {
         delete node.properties[key];
         continue;
       }
+      const hint = deploymentField(name, key, policy);
+      if (hint) field.description = hint;
       if (selectors.has(key)) {
         const supported = Array.isArray(field.enum) ? field.enum : undefined;
         const choices = engines.filter(
@@ -308,7 +319,8 @@ export function deployedSchema(name: string, original: Fields, policy: Deploymen
           : `Allowed engines: ${engines.join(', ')}. Preserve any model or preset suffix.`;
       }
       if (key === 'route') field.description = `auto, native, clawo or a deployed engine (${engines.join(', ')}).`;
-      if (key === 'executor') field.description = 'Delegate work to an executor, given as engine[:model] or an object.';
+      if (key === 'executor' && node === schema)
+        field.description = 'Delegate work to an executor, given as engine[:model] or an object.';
       if (key === 'swarm')
         field.description =
           'Coordinate workers on the deployed engines. Supply true or worker limits and an engines list.';
