@@ -74,6 +74,9 @@ export interface Entry {
   relation?: string;
   model?: string;
   effort?: string;
+  /** Explicit Clawo defaults for future Desktop sends, separate from observed settings. */
+  sendModel?: string;
+  sendEffort?: string;
   created?: number;
   started?: number;
   tokens?: number;

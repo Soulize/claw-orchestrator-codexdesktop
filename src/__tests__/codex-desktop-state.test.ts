@@ -412,6 +412,62 @@ describe('Desktop rollout tail (fixture files only)', () => {
 });
 
 describe('Desktop metadata catalogs', () => {
+  it('reads the current host description and intersects effort choices with the native thinking enum', () => {
+    const home = fixture();
+    file(home, 'models_cache.json', JSON.stringify({ models: [{ slug: 'stale' }] }));
+    const models = loadDesktopModelCatalog(
+      [
+        {
+          name: 'send_message_to_thread',
+          inputSchema: {
+            properties: {
+              model: {
+                description:
+                  'Codex only. This host supports gpt-6.3-astra (Example, nested (chat)., efforts low, xhigh, ultra, persistent), gpt-6-chat-thinking (Chat, efforts none, high). Other hosts check support at creation.',
+              },
+              thinking: { enum: ['none', 'low', 'xhigh', 'high', 'ultra'] },
+            },
+          },
+        },
+      ],
+      home,
+    );
+    expect(models).toMatchObject([
+      { id: 'gpt-6.3-astra', source: 'desktop-tools', supportedReasoningEfforts: ['low', 'xhigh', 'ultra'] },
+      { id: 'gpt-6-chat-thinking', supportedReasoningEfforts: ['none', 'high'] },
+    ]);
+  });
+  it('uses the custom catalog before stale cache when tools omit the model list', () => {
+    const home = fixture();
+    file(home, 'config.toml', "model_catalog_json = 'catalog.json'\n");
+    file(home, 'models_cache.json', JSON.stringify({ models: [{ slug: 'stale' }] }));
+    file(
+      home,
+      'catalog.json',
+      JSON.stringify({
+        models: [
+          {
+            slug: 'host-model',
+            visibility: 'list',
+            default_reasoning_level: 'high',
+            supported_reasoning_levels: [{ effort: 'high' }, { effort: 'persistent' }],
+          },
+          { slug: 'private-review', visibility: 'hide' },
+        ],
+      }),
+    );
+    const tools = [
+      { inputSchema: { properties: { model: { description: 'Codex only.' }, thinking: { enum: ['high'] } } } },
+    ];
+    expect(loadDesktopModelCatalog(tools, home)).toMatchObject([
+      {
+        id: 'host-model',
+        source: 'model-catalog',
+        defaultReasoningEffort: 'high',
+        supportedReasoningEfforts: ['high'],
+      },
+    ]);
+  });
   it('extracts dynamic model catalogs and lets live availability override cached models', () => {
     const home = fixture();
     file(

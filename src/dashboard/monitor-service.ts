@@ -41,6 +41,7 @@ function readOnlyView(entries: Entry[]) {
       name: title(e.name) || e.managed || '未命名会话',
       current: clean(e.current, 200),
       model: clean(e.model, 100),
+      ...(e.sendModel && { sendModel: clean(e.sendModel, 100) }),
     }))
     .sort((a, b) => b.updated - a.updated);
 }
@@ -231,8 +232,11 @@ export class Monitor {
                 : 'idle',
         created: when(s.created),
         updated: Math.max(updated, local?.updated ?? 0),
-        model: s.reportedModel || s.model || local?.model,
-        effort: effort || local?.effort,
+        model:
+          engine === DESKTOP ? local?.model || s.reportedModel || s.model : s.reportedModel || s.model || local?.model,
+        effort:
+          engine === DESKTOP ? local?.effort || (effort !== 'auto' ? effort : undefined) : effort || local?.effort,
+        ...(engine === DESKTOP && { sendModel: s.model, sendEffort: effort === 'auto' ? undefined : effort }),
         cost: s.costUsd ?? local?.cost,
         turns: stats.turns,
         context: stats.contextPercent || undefined,

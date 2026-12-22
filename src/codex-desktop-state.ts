@@ -703,18 +703,19 @@ export interface DesktopModel {
   supportedReasoningEfforts: string[];
   defaultReasoningEffort?: string;
   contextWindow?: number;
-  source: 'desktop-tools' | 'models-cache';
+  source: 'desktop-tools' | 'model-catalog' | 'models-cache';
 }
 function modelRecord(value: unknown, source: DesktopModel['source']): DesktopModel | undefined {
   if (typeof value === 'string')
     return /^[\w][\w./:+-]*$/.test(value) ? { id: value, supportedReasoningEfforts: [], source } : undefined;
   const row = object(value);
   const id = text(field(row, 'id', 'slug', 'model', 'modelId'));
-  if (!id) return undefined;
+  if (!id || row.visibility === 'hide' || row.visibility === 'hidden') return undefined;
   const efforts = field(
     row,
     'supportedReasoningEfforts',
     'supported_reasoning_efforts',
+    'supported_reasoning_levels',
     'reasoningEfforts',
     'reasoning_efforts',
   );
@@ -724,17 +725,22 @@ function modelRecord(value: unknown, source: DesktopModel['source']): DesktopMod
     description: text(row.description),
     supportedReasoningEfforts: Array.isArray(efforts)
       ? efforts
-          .map((e) => (typeof e === 'string' ? e : text(field(object(e), 'reasoning_effort', 'effort', 'id'))))
+          .map((e) =>
+            typeof e === 'string' ? e : text(field(object(e), 'reasoningEffort', 'reasoning_effort', 'effort', 'id')),
+          )
           .filter((s): s is string => !!s)
       : [],
-    defaultReasoningEffort: text(field(row, 'defaultReasoningEffort', 'default_reasoning_effort')),
+    defaultReasoningEffort: text(
+      field(row, 'defaultReasoningEffort', 'default_reasoning_effort', 'default_reasoning_level'),
+    ),
     contextWindow: number(field(row, 'contextWindow', 'context_window', 'model_context_window')),
     source,
   };
 }
 /** Read model enums/catalog data or an explicit available-models section, never a fixed model list. */
-export function parseDesktopModelsFromTools(tools: unknown): DesktopModel[] {
+function desktopModelSchema(tools: unknown) {
   const found = new Map<string, DesktopModel>();
+  const thinking = new Set<string>();
   const add = (v: unknown): void => {
     const m = modelRecord(v, 'desktop-tools');
     if (m) found.set(m.id, { ...found.get(m.id), ...m });
@@ -746,6 +752,8 @@ export function parseDesktopModelsFromTools(tools: unknown): DesktopModel[] {
       return;
     }
     const row = object(v);
+    const allowed = object(row.thinking).enum;
+    if (Array.isArray(allowed)) for (const effort of allowed) if (typeof effort === 'string') thinking.add(effort);
     for (const [key, child] of Object.entries(row)) {
       if (['models', 'availableModels', 'available_models'].includes(key) && Array.isArray(child)) child.forEach(add);
       else if (['model', 'modelId', 'model_id'].includes(key) && Array.isArray(object(child).enum))
@@ -755,7 +763,7 @@ export function parseDesktopModelsFromTools(tools: unknown): DesktopModel[] {
     const description = text(row.description);
     if (!description) return;
     const hostSection =
-      /models\s+and\s+supported\s+reasoning\s+efforts\s+on\s+the\s+calling\s+host\s*:\s*([^\n]+)/i.exec(
+      /(?:models\s+and\s+supported\s+reasoning\s+efforts\s+on\s+the\s+calling\s+host\s*:|this host supports)\s*([^\n]+)/i.exec(
         description,
       )?.[1];
     if (hostSection) {
@@ -772,7 +780,7 @@ export function parseDesktopModelsFromTools(tools: unknown): DesktopModel[] {
         }
         if (depth) break;
         const body = hostSection.slice(entry.lastIndex, end - 1);
-        const marker = /;\s*supported\s+reasoning\s+efforts\s*:\s*/i.exec(body);
+        const marker = /(?:;\s*supported\s+reasoning\s+efforts\s*:|,\s*efforts\b)\s*/i.exec(body);
         if (marker) {
           const efforts = body
             .slice(marker.index + marker[0].length)
@@ -795,7 +803,13 @@ export function parseDesktopModelsFromTools(tools: unknown): DesktopModel[] {
     }
   };
   visit(tools, 0);
-  return [...found.values()];
+  // Descriptions may list session modes that are not valid thinking arguments.
+  const supported = (values: string[]) => (thinking.size ? values.filter((value) => thinking.has(value)) : values);
+  return { models: [...found.values()], supported };
+}
+export function parseDesktopModelsFromTools(tools: unknown): DesktopModel[] {
+  const { models, supported } = desktopModelSchema(tools);
+  return models.map((model) => ({ ...model, supportedReasoningEfforts: supported(model.supportedReasoningEfforts) }));
 }
 function jsonFile(file: string): unknown {
   try {
@@ -805,13 +819,24 @@ function jsonFile(file: string): unknown {
   }
 }
 export function loadDesktopModelCatalog(tools?: unknown, codexHome = desktopCodexHome()): DesktopModel[] {
-  const cached = jsonFile(path.join(codexHome, 'models_cache.json'));
-  const rows = Array.isArray(cached) ? cached : object(cached).models;
-  const cache = (Array.isArray(rows) ? rows : [])
-    .map((v) => modelRecord(v, 'models-cache'))
-    .filter((m): m is DesktopModel => !!m);
-  const live = parseDesktopModelsFromTools(tools);
-  if (!live.length) return cache;
+  const readCatalog = (file: string, source: DesktopModel['source']) => {
+    const data = jsonFile(file);
+    const rows = Array.isArray(data) ? data : object(data).models;
+    return (Array.isArray(rows) ? rows : [])
+      .map((row) => modelRecord(row, source))
+      .filter((m): m is DesktopModel => !!m);
+  };
+  const config = metadataToml(path.join(codexHome, 'config.toml'));
+  const root = config[0]?.values;
+  const profile = config.find(
+    (section) => section.keys.length === 2 && section.keys[0] === 'profiles' && section.keys[1] === root?.profile,
+  );
+  const custom = text(profile?.values.model_catalog_json) ?? text(root?.model_catalog_json);
+  const configured = custom ? readCatalog(path.resolve(codexHome, custom), 'model-catalog') : [];
+  const cache = configured.length ? configured : readCatalog(path.join(codexHome, 'models_cache.json'), 'models-cache');
+  const { models: live, supported } = desktopModelSchema(tools);
+  if (!live.length)
+    return cache.map((m) => ({ ...m, supportedReasoningEfforts: supported(m.supportedReasoningEfforts) }));
   // Live availability wins: absent cached models are not offered as currently available.
   return live.map((m) => {
     const old = cache.find((c) => c.id === m.id);
@@ -820,9 +845,9 @@ export function loadDesktopModelCatalog(tools?: unknown, codexHome = desktopCode
       ...m,
       displayName: m.displayName ?? old?.displayName,
       description: m.description ?? old?.description,
-      supportedReasoningEfforts: m.supportedReasoningEfforts.length
-        ? m.supportedReasoningEfforts
-        : (old?.supportedReasoningEfforts ?? []),
+      supportedReasoningEfforts: supported(
+        m.supportedReasoningEfforts.length ? m.supportedReasoningEfforts : (old?.supportedReasoningEfforts ?? []),
+      ),
       defaultReasoningEffort: m.defaultReasoningEffort ?? old?.defaultReasoningEffort,
       contextWindow: m.contextWindow ?? old?.contextWindow,
     };

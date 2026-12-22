@@ -900,7 +900,12 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
     const tokensIn = number(usage.inputTokens ?? usage.input_tokens);
     const tokensOut = number(usage.outputTokens ?? usage.output_tokens);
     const cached = number(usage.cachedInputTokens ?? usage.cached_input_tokens);
-    const pricing = getModelPricing(text(turn.model) ?? this.options.model, 'gpt-5.5');
+    const model =
+      text(turn.model) ??
+      (deliveryId ? this.pending.get(deliveryId)?.model : undefined) ??
+      this.observedModel() ??
+      this.options.model;
+    const pricing = getModelPricing(model, 'gpt-5.5');
     const cost =
       number(usage.costUsd) ||
       ((tokensIn - cached) * pricing.input + cached * (pricing.cached ?? pricing.input) + tokensOut * pricing.output) /
@@ -920,6 +925,7 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
       result: output,
       session_id: this.sessionId,
       turnId: turn.id,
+      model,
       turnPermissions: this.tailer?.turnEvidence?.(turn.id)?.permissions,
       deliveryId,
       usage: { input_tokens: tokensIn, output_tokens: tokensOut, cached_input_tokens: cached },
@@ -1250,12 +1256,17 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
     return {
       totalTokens,
       windowTokens:
-        number(context.contextWindow ?? context.context_window) || getContextWindow(this.options.model ?? 'gpt-5.5'),
+        number(context.contextWindow ?? context.context_window) ||
+        getContextWindow(this.observedModel() ?? this.options.model ?? 'gpt-5.5'),
     };
   }
   getStats(): SessionStats & { sessionId?: string; uptime: number } {
     const snapshot = record(this.tailer?.snapshot(false));
-    const window = number(snapshot.contextWindow) || getContextWindow(this.options.model ?? 'gpt-5.5');
+    const window =
+      number(snapshot.contextWindow) ||
+      getContextWindow(
+        text(threadRecord(this.native).model) ?? text(snapshot.model) ?? this.options.model ?? 'gpt-5.5',
+      );
     const nativePercent = threadRecord(this.native).contextPercent ?? snapshot.contextPercent;
     return {
       ...this.totals,
@@ -1274,13 +1285,18 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
   getHistory(limit = DEFAULT_HISTORY_LIMIT): Array<{ time: string; type: string; event: unknown }> {
     return this.history.slice(-limit);
   }
+  private observedModel(): string | undefined {
+    return text(threadRecord(this.native).model) ?? text(record(this.tailer?.snapshot(false)).model);
+  }
   getCost(): CostBreakdown {
-    const p = getModelPricing(this.options.model, 'gpt-5.5');
+    const model = this.observedModel() ?? this.options.model;
+    // The pricing fallback must never be reported as the thread's identity.
+    const p = getModelPricing(model, 'gpt-5.5');
     const inputCost = ((this.totals.tokensIn - this.totals.cachedTokens) * p.input) / 1_000_000;
     const cachedCost = (this.totals.cachedTokens * (p.cached ?? p.input)) / 1_000_000;
     const outputCost = (this.totals.tokensOut * p.output) / 1_000_000;
     return {
-      model: this.options.model ?? 'gpt-5.5',
+      model: model ?? 'default',
       tokensIn: this.totals.tokensIn,
       tokensOut: this.totals.tokensOut,
       cachedTokens: this.totals.cachedTokens,

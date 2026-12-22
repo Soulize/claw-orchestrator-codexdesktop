@@ -663,6 +663,102 @@ function previewPanel(e) {
   );
   if (follow) pane.scrollTop = pane.scrollHeight;
 }
+// Desktop overrides belong to this browser and one thread. Leaving them blank
+// preserves the session's native settings, including changes made in Desktop.
+const desktopChoices = new Map();
+let desktopCatalog,
+  catalogRequest,
+  catalogError = '';
+const managedDesktop = (e) => e?.engine === 'codex-desktop' && !!e.managed;
+function loadDesktopCatalog() {
+  if (catalogRequest) return catalogRequest;
+  catalogError = '';
+  catalogRequest = api('/codex-desktop/models')
+    .then(({ models }) => {
+      if (!models?.length) throw Error('Desktop 暂未提供可用模型');
+      desktopCatalog = models;
+    })
+    .catch((error) => {
+      catalogError = error.message;
+    })
+    .finally(() => {
+      catalogRequest = undefined;
+      if (managedDesktop(current())) {
+        renderComposer(current());
+        panel();
+      }
+    });
+  return catalogRequest;
+}
+function desktopChoice(e) {
+  if (!desktopChoices.has(e.key)) {
+    const saved = e.nativeId ? get('desktop.' + e.nativeId, {}) : {};
+    desktopChoices.set(e.key, {
+      model: typeof saved.model === 'string' ? saved.model : '',
+      effort: typeof saved.effort === 'string' ? saved.effort : '',
+    });
+  }
+  return desktopChoices.get(e.key);
+}
+function saveDesktopChoice(e, choice) {
+  desktopChoices.set(e.key, choice);
+  if (e.nativeId) save('desktop.' + e.nativeId, choice);
+}
+function desktopSelection(e) {
+  const choice = desktopChoice(e);
+  const model = choice.model || e.sendModel || e.model;
+  const spec = desktopCatalog?.find((m) => m.id === model);
+  const efforts = spec?.supportedReasoningEfforts ?? [];
+  const base = e.sendEffort || e.effort;
+  const defaultEffort = base && (!efforts.length || efforts.includes(base)) ? base : '';
+  return { choice, model, spec, efforts, defaultEffort, effort: choice.effort || defaultEffort };
+}
+function desktopPicker(e, field, label) {
+  const { choice, model, efforts, defaultEffort, effort } = desktopSelection(e);
+  const isModel = field === 'model';
+  const value = choice[field];
+  const options = isModel ? (desktopCatalog?.map((m) => m.id) ?? []) : efforts;
+  const inherited = isModel ? e.sendModel || e.model : defaultEffort;
+  const caption = (isModel ? model : effort) || (isModel ? 'Desktop 默认' : '自动');
+  const unavailable = value && desktopCatalog && !options.includes(value);
+  const hint = unavailable ? '选项已不可用，请重新选择' : '从下一条面板消息生效';
+  const disabled = !desktopCatalog || st.sending.has(e.key) || (!options.length && !value);
+  return `<label class="desktop-picker ${isModel ? 'model' : 'effort'}${value ? ' chosen' : ''}" title="${h(label + ' · ' + caption + ' · ' + hint)}">
+    <b class="ellipsis">${h(caption)}</b>${ico('down', 13)}
+    <select aria-label="${h(label)}" data-desktop-setting="${field}" ${keyAttr(e)} ${disabled ? 'disabled' : ''}>
+      <option value="">跟随会话${inherited ? '（' + h(inherited) + '）' : ''}</option>
+      ${unavailable ? '<option selected disabled>' + h(value) + '（不可用）</option>' : ''}
+      ${options.map((id) => `<option value="${h(id)}"${id === value ? ' selected' : ''}>${h(id)}</option>`).join('')}
+    </select></label>`;
+}
+function desktopInfo(e) {
+  if (!managedDesktop(e)) return kv('模型', e.model) + (e.effort ? kv('推理强度', e.effort) : '');
+  const { model, effort } = desktopSelection(e);
+  const differs = model !== e.model || effort !== e.effort;
+  return `<div class="kv"><span>模型</span>${desktopPicker(e, 'model', '会话模型')}</div>
+    <div class="kv"><span>推理强度</span>${desktopPicker(e, 'effort', '会话推理强度')}</div>
+    ${differs && e.model ? `<div class="desktop-current">当前线程 · ${h([e.model, e.effort].filter(Boolean).join(' / '))}</div>` : ''}`;
+}
+function changeDesktopChoice(el) {
+  const e = current();
+  if (!managedDesktop(e) || e.key !== el.dataset.key || !desktopCatalog) return;
+  const choice = { ...desktopChoice(e), [el.dataset.desktopSetting]: el.value };
+  const target = desktopCatalog.find((m) => m.id === (choice.model || e.sendModel || e.model));
+  if (!target?.supportedReasoningEfforts?.includes(choice.effort)) choice.effort = '';
+  saveDesktopChoice(e, choice);
+  renderComposer(e);
+  panel();
+  toast(choice.model || choice.effort ? '已选择，从下一条面板消息生效' : '已恢复跟随会话');
+}
+function desktopSendOptions(e) {
+  const { choice, spec, efforts, defaultEffort } = desktopSelection(e);
+  if (!choice.model && !choice.effort) return {};
+  if (!spec || (choice.effort && !efforts.includes(choice.effort))) throw Error('模型或推理强度不可用，请重新选择');
+  return {
+    ...(choice.model && { model: choice.model }),
+    effort: choice.effort || (choice.model && defaultEffort) || 'auto',
+  };
+}
 function panel() {
   const child = preview && st.index.get(preview.key);
   $('#right').classList.toggle('peek', !!child);
@@ -685,7 +781,7 @@ function panel() {
     const cnt = family(first).length - 1;
     body = `<div class="r-section"><h2>会话信息${btn('copy-id', 'copy', '复制会话 ID')}</h2>
    <div class="agent-line">${brand(e.engine, true)}<div><strong>${h(engineName(e.engine))}</strong><small>${sourceNames[e.source]}</small></div></div>
-   ${kv('模型', e.model)}${e.effort ? kv('推理强度', e.effort) : ''}${kv('项目', project(e), e.cwd)}
+   ${desktopInfo(e)}${kv('项目', project(e), e.cwd)}
    ${e.cwd ? `<button data-act="copy-path" class="path">${h(e.cwd)}${ico('copy', 14)}</button>` : ''}
    ${kv('更新时间', time(e.updated))}${e.created ? kv('创建时间', time(e.created)) : ''}
    ${e.started && e.state === 'active' ? kv('当前耗时', duration(Date.now() - e.started)) : ''}
@@ -845,7 +941,21 @@ function renderComposer(e) {
   const node = $('#composer');
   const pending = st.sending.has(e.key);
   const type = e.managed ? 'send' : canManage ? 'import' : 'read';
-  const sig = JSON.stringify([e.key, type, pending, e.state, e.engine, !!e.cwd]);
+  const desktop = managedDesktop(e);
+  if (desktop && !desktopCatalog && !catalogError) void loadDesktopCatalog();
+  const sig = JSON.stringify([
+    e.key,
+    type,
+    pending,
+    e.state,
+    e.engine,
+    !!e.cwd,
+    e.model,
+    e.effort,
+    e.sendModel,
+    e.sendEffort,
+    desktop && [desktopChoice(e), desktopCatalog?.map((m) => m.id), desktopSelection(e).efforts, catalogError],
+  ]);
   if (node.dataset.sig === sig && node.childElementCount) return;
   const focused = document.activeElement?.id === 'draft',
     pos = $('#draft')?.selectionStart;
@@ -859,8 +969,15 @@ function renderComposer(e) {
     node.innerHTML = `<div class="takeover"><div><b>${desktop ? 'Codex Desktop 原生会话' : '外部会话'}</b><small>${desktop ? '接管后可从这里发送消息' : '恢复到 Claw 后可继续对话，建议先结束原端的当前任务'}</small></div><button class="primary" data-act="import">${ico('open')}${desktop ? '导入会话' : '恢复会话'}</button></div>`;
     return;
   }
+  const settings = desktop
+    ? desktopPicker(e, 'model', '选择模型') +
+      desktopPicker(e, 'effort', '选择推理强度') +
+      (catalogError
+        ? `<button class="text-btn" data-act="reload-models" title="${h(catalogError)}">重试加载模型</button>`
+        : '')
+    : `<span class="ellipsis">${h(e.model || engineName(e.engine))}</span>`;
   node.innerHTML = `<div class="compose-box"><textarea id="draft" rows="2" aria-label="消息" placeholder="向 ${h(engineName(e.engine))} 发送消息…" maxlength="120000">${h(st.drafts.get(e.key))}</textarea>
- <div class="flex">${brand(e.engine)}<span class="ellipsis">${h(e.model || engineName(e.engine))}</span><div class="grow"></div>
+ <div class="flex">${brand(e.engine)}${settings}<div class="grow"></div>
  ${e.state === 'active' && e.engine !== 'codex-desktop' ? '<button class="line-btn" data-act="interrupt">' + ico('stop', 14) + '中断</button>' : ''}
  <small>${pending ? '等待回复' : 'Ctrl + Enter'}</small>${btn('send', 'send', '发送消息', 'primary send', pending ? 'disabled' : '')}</div></div>`;
   if (focused) {
@@ -911,6 +1028,7 @@ async function refresh(force = false) {
   const seq = ++snapshotSeq;
   st.loadingIndex = true;
   if (force) {
+    if (managedDesktop(current())) void loadDesktopCatalog();
     firstPages.clear();
     $('#app').classList.add('refreshing');
   }
@@ -1284,18 +1402,34 @@ async function send() {
     el.focus();
     return;
   }
+  const native = managedDesktop(e);
+  let settings;
+  if (native) {
+    try {
+      const choice = desktopChoice(e);
+      if ((choice.model || choice.effort) && !desktopCatalog && catalogRequest) await catalogRequest;
+      if (current()?.key !== e.key || st.sending.has(e.key) || $('#draft')?.value.trim() !== message) return;
+      settings = desktopSendOptions(e);
+    } catch (err) {
+      toast(err.message);
+      return;
+    }
+  }
   st.sending.add(e.key);
   st.drafts.delete(e.key);
   st.follow = true;
   renderComposer(e);
   try {
-    const native = e.engine === 'codex-desktop';
     const data = await api(
       native ? '/codex-desktop/submit' : '/session/send',
-      { name: e.managed, message, ...(native ? { requestId: crypto.randomUUID() } : {}) },
+      { name: e.managed, message, ...(native ? { requestId: crypto.randomUUID(), ...settings } : {}) },
       native ? 90000 : 3600000,
     );
     if (data.error) throw Error(data.error);
+    if (native && !e.nativeId && data.threadId) {
+      saveDesktopChoice({ key: 'codex-desktop:' + data.threadId, nativeId: data.threadId }, desktopChoice(e));
+      desktopChoices.delete(e.key);
+    }
     toast(native ? '已提交给 Codex Desktop' : '已收到回复');
   } catch (err) {
     if (!st.drafts.has(e.key)) st.drafts.set(e.key, message);
@@ -1330,6 +1464,8 @@ async function act(el) {
     k = el.dataset.key,
     e = current();
   switch (el.dataset.act) {
+    case 'reload-models':
+      return loadDesktopCatalog();
     case 'view':
       return navTo(v);
     case 'project':
@@ -1450,6 +1586,7 @@ document.addEventListener('input', (ev) => {
   $('#feed').scrollTop = 0;
 });
 document.addEventListener('change', (ev) => {
+  if (ev.target.dataset.desktopSetting) return changeDesktopChoice(ev.target);
   if (ev.target.id === 'sort') {
     st.sort = ev.target.value;
     displayList();

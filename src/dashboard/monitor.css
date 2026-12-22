@@ -958,6 +958,71 @@ kbd {
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
+.desktop-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 7px;
+  color: var(--fg);
+  line-height: 18px;
+}
+.desktop-picker b {
+  font-weight: 500;
+}
+.desktop-picker svg {
+  color: var(--muted);
+}
+.desktop-picker:hover {
+  background: var(--hover);
+}
+.desktop-picker:focus-within {
+  box-shadow: var(--ring);
+}
+.desktop-picker.chosen,
+.desktop-picker.chosen svg {
+  color: var(--accent);
+}
+.desktop-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+.desktop-picker select:disabled {
+  cursor: default;
+}
+.desktop-picker option {
+  color: var(--fg);
+}
+.kv:has(.desktop-picker) {
+  padding: 1px 0;
+  align-items: center;
+  gap: 6px;
+}
+.kv .desktop-picker {
+  margin-right: -6px;
+}
+.desktop-current {
+  color: var(--muted);
+  text-align: right;
+  font-size: 11.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.compose-box .desktop-picker.model {
+  max-width: min(44%, 300px);
+}
+.compose-box .desktop-picker.effort {
+  flex-shrink: 0;
+}
+.compose-box .desktop-picker + .desktop-picker {
+  margin-left: -6px;
+}
 .line-btn {
   background: var(--bg);
   border: 1px solid var(--border);

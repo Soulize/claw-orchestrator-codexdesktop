@@ -8851,6 +8851,7 @@ export class SessionManager {
       baseline.started,
       result.event.is_error ? String(result.event.result ?? 'Desktop turn failed') : undefined,
       managed.config.ownerRunId,
+      { model: typeof result.event.model === 'string' ? result.event.model : undefined },
     );
   }
 

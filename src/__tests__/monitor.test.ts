@@ -280,6 +280,45 @@ describe('monitor projections', () => {
       clock.mockRestore();
     }
   });
+  it('preserves native model and reasoning on takeover and separates the next-send defaults', async () => {
+    const { index } = setup(['codex-desktop']);
+    const settings = { model: undefined as string | undefined, effort: 'auto' };
+    let managed = false;
+    const mock = {
+      ...host(),
+      codexDesktopThreads: async () => ({
+        threads: [{ id: 'thread', kind: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'xhigh', status: 'idle' }],
+      }),
+      monitorSessions: () =>
+        managed
+          ? [
+              {
+                info: {
+                  name: 'lead',
+                  engine: 'codex-desktop',
+                  claudeSessionId: 'thread',
+                  cwd: '/repo',
+                  stats: { tokensIn: 0, tokensOut: 0 },
+                  reportedModel: 'gpt-5.5',
+                  model: settings.model,
+                },
+                busy: false,
+                updated: 1700000000000,
+                effort: settings.effort,
+              },
+            ]
+          : [],
+    };
+    const monitor = new Monitor(mock as unknown as SessionManager, index, relay);
+    const thread = async () => (await monitor.snapshot()).entries[0];
+    const native = { model: 'gpt-6.3-astra', effort: 'xhigh' };
+    expect(await thread()).toMatchObject({ ...native, source: 'desktop' });
+    managed = true;
+    expect(await thread()).toMatchObject({ ...native, source: 'managed', managed: 'lead', sendEffort: undefined });
+    settings.model = 'gpt-6.2-sol';
+    settings.effort = 'medium';
+    expect(await thread()).toMatchObject({ ...native, sendModel: settings.model, sendEffort: 'medium' });
+  });
   it('merges desktop and managed identities and links delegated sessions without importing anything', async () => {
     const { index } = setup();
     const mock = host();

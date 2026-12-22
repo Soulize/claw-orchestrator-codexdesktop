@@ -487,6 +487,33 @@ describe('PersistentCodexDesktopSession', () => {
     f.session.stop();
   });
 
+  it('keeps the pricing fallback separate from a native thread model and per-send overrides', async () => {
+    const f = await imported();
+    expect(f.session.getCost().model).toBe('default');
+    f.tailer.state.model = 'gpt-6.2-sol';
+    expect(f.session.getCost().model).toBe('gpt-6.2-sol');
+    f.relay.readThread.mockResolvedValue({
+      thread: { id: 'thread-1', model: 'gpt-6.3-astra' },
+      turns: [turn('old', 'completed')],
+    });
+    await f.session.readThread();
+    expect(f.session.getCost().model).toBe('gpt-6.3-astra');
+    const sent = await f.session.submitAsync('selected', { model: 'gpt-6.1-sol', effort: 'xhigh' });
+    expect(f.relay.sendMessageToThread).toHaveBeenCalledWith({
+      threadId: 'thread-1',
+      prompt: 'selected',
+      model: 'gpt-6.1-sol',
+      thinking: 'xhigh',
+    });
+    f.relay.readThread.mockResolvedValue({
+      thread: { id: 'thread-1', model: 'gpt-6.1-sol' },
+      turns: [turn('native-turn', 'completed', 'done')],
+    });
+    expect((await f.session.waitForReply(sent.deliveryId, { timeout: 200 })).event.model).toBe('gpt-6.1-sol');
+    expect(f.session.getCost().model).toBe('gpt-6.1-sol');
+    f.session.stop();
+  });
+
   it('changes model/effort for the next send without changing the running native task', async () => {
     const f = await imported();
     await f.session.setModelLive('gpt-next');
