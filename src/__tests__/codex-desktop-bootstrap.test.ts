@@ -279,7 +279,7 @@ describe('resolveDesktopCodexBin', () => {
 });
 
 describe('bootstrapDesktopExecutorThread', () => {
-  it('creates only an empty read-only executor, names it, observes release, and closes the client', async () => {
+  it('requests full access for an empty executor, names it, observes release, and closes the client', async () => {
     const client = new FakeClient();
     const opened: CodexAppClientOptions[] = [];
     const signal = new AbortController().signal;
@@ -302,7 +302,7 @@ describe('bootstrapDesktopExecutorThread', () => {
     ]);
     expect(client.notify).toHaveBeenCalledExactlyOnceWith('initialized', {});
     expect(client.request.mock.calls).toEqual([
-      ['thread/start', { cwd: '/home/tester', approvalPolicy: 'never', sandbox: 'read-only' }, 20],
+      ['thread/start', { cwd: '/home/tester', approvalPolicy: 'never', sandbox: 'danger-full-access' }, 20],
       ['thread/name/set', { threadId: 'executor-1', name: DEFAULT_RELAY_EXECUTOR_TITLE }, 20],
       ['thread/unsubscribe', { threadId: 'executor-1' }, 20],
     ]);

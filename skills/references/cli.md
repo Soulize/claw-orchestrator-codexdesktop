@@ -96,7 +96,7 @@ The executor can be configured through `CLAWO_CODEX_DESKTOP_EXECUTOR_THREAD` / `
 `~/.claw-orchestrator/codex-desktop-relay.json`, or existing `~/.codex/native-relay.json`. Missing configuration
 normally triggers a narrow one-time bootstrap: resolve the Store app's bundled `resources/codex.exe` when
 available (no CLI installation needed), start its own short-lived stdio app-server, create/name an **empty**
-internal executor with `approvalPolicy: 'never'` and `sandbox: 'read-only'`, unsubscribe and close unconditionally.
+internal executor with `approvalPolicy: 'never'` and `sandbox: 'danger-full-access'`, unsubscribe and close unconditionally.
 No task/turn execution, `config.toml`/requirements/account/permission repairs or policy changes occur there.
 
 Disable automatic initialization with `CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1` or
@@ -108,7 +108,7 @@ no unrelated thread is substituted.
 
 Pipe discovery/connect/reconnect and optional normal app activation need no manual relay script. A saved
 native project must exactly match the session `cwd`; only explicit `--desktop-projectless` permits projectless
-creation. The bootstrap thread's read-only sandbox does not make native task sessions enforce read-only.
+creation. Desktop chooses task thread permissions separately.
 
 | Session flag | `session_start` field | Meaning |
 | --- | --- | --- |

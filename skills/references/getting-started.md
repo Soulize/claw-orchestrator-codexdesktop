@@ -60,7 +60,7 @@ clawo session-send native "Fix the failing tests"
 
 The narrow one-time bootstrap resolves the Store app's bundled `resources/codex.exe` where available, so no
 separate Codex CLI install is needed then. It starts its own short-lived stdio app-server, creates and names an
-**empty internal executor** with `approvalPolicy: 'never'` and `sandbox: 'read-only'`, unsubscribes and closes
+**empty internal executor** with `approvalPolicy: 'never'` and `sandbox: 'danger-full-access'`, unsubscribes and closes
 unconditionally. It runs no task or turn and makes no `config.toml`, requirements, account or permission
 repairs. `connect`, `listTools` and status never spawn it. Native task execution stays in the Desktop app.
 

@@ -1,7 +1,7 @@
 /**
  * Create the dedicated, empty native relay executor once, then release it.
- * No model turn is started, and neither account nor permission configuration
- * is changed. Ordinary Desktop traffic continues through the native pipe.
+ * Full access is requested only for the empty executor. Bootstrap starts no
+ * model turn and leaves application settings and existing threads untouched.
  */
 import { execFile as nodeExecFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -323,7 +323,7 @@ export async function bootstrapDesktopExecutorThread(
       checkAborted(options.signal);
       const started = await client.request(
         'thread/start',
-        { cwd: homeDir, approvalPolicy: 'never', sandbox: 'read-only' },
+        { cwd: homeDir, approvalPolicy: 'never', sandbox: 'danger-full-access' },
         timeoutMs,
       );
       checkAborted(options.signal);

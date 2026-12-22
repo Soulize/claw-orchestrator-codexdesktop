@@ -83,8 +83,8 @@ configuration is reused. If absent, the first native `tools/call` automatically 
 only after verified native pipe connection; `connect`, `listTools` and status never spawn bootstrap.
 
 The narrow setup exception uses the Store app's bundled `resources/codex.exe` where available (no separate CLI
-install) to start its own short-lived stdio app-server, create/name an empty read-only internal executor
-(`approvalPolicy: 'never'`, `sandbox: 'read-only'`), unsubscribe and close unconditionally. It executes no task
+install) to start its own short-lived stdio app-server, create/name an empty internal executor
+(`approvalPolicy: 'never'`, `sandbox: 'danger-full-access'`), unsubscribe and close unconditionally. It executes no task
 or turn and repairs no config, requirements, accounts or permissions. Manual controls are
 `clawo desktop bootstrap-executor [--force]`, authenticated `POST /codex-desktop/bootstrap-executor`, Dashboard
 **Initialize Relay executor**, and `clawo desktop set-executor <threadId>`. `--force` does not override explicit
@@ -94,7 +94,7 @@ Disable automatic initialization with `CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1` or
 `CLAWO_CODEX_DESKTOP_AUTO_BOOTSTRAP=0`; a missing executor then gives `RELAY_THREAD_UNCONFIGURED`. Bootstrap
 failures are errors, never a reason to borrow an unrelated thread. Pipe connection/reconnection is automatic;
 no bridge installation/account pairing is required. New task threads require an exact saved-project/cwd match
-unless `desktopProjectless` is explicit. Bootstrap's read-only executor does not enforce read-only native tasks.
+unless `desktopProjectless` is explicit. Desktop chooses task thread permissions separately.
 Use the [Desktop setup and limits](./multi-engine.md#native-codex-desktop-engine-codex-desktop) and
 [tool parameters](./tools.md#codex-desktop-14).
 
@@ -316,7 +316,7 @@ Hosts deliberately do not forward your full shell environment to MCP subprocesse
 | `CLAWO_CODEX_DESKTOP_EXECUTOR_THREAD`, `CODEX_RELAY_ID` | Explicit dedicated native Desktop executor; may instead be configured with `clawo desktop set-executor`. |
 | `CLAWO_NO_EMBEDDED_SERVER` | Plugin-specific suppression of its automatic HTTP server; not normal MCP's shared-mode selector. |
 
-The engines themselves (`claude`, `codex`, `agy`, `grok`, `opencode`, and any ACP agent you start with `engine: 'acp'`, such as `kimi` or `dsh`) must also be installed and authenticated on the host machine — the shared manager spawns them as subprocesses, it does not bundle them. The `codex-desktop` exception needs the running Windows Codex app and its login, with a dedicated executor reused or initialized. A one-time short-lived app-server may create only an empty read-only executor using the bundled Store binary where available; it never executes tasks/turns, and no separate CLI install is needed then.
+The engines themselves (`claude`, `codex`, `agy`, `grok`, `opencode`, and any ACP agent you start with `engine: 'acp'`, such as `kimi` or `dsh`) must also be installed and authenticated on the host machine — the shared manager spawns them as subprocesses, it does not bundle them. The `codex-desktop` exception needs the running Windows Codex app and its login, with a dedicated executor reused or initialized. A one-time short-lived app-server may create only an empty full-access executor using the bundled Store binary where available; it never executes tasks/turns, and no separate CLI install is needed then.
 
 ---
 

@@ -95,7 +95,7 @@ executor environment precedence. Manual `clawo desktop set-executor <threadId>` 
 
 Initialization is a narrow exception to native-only execution: the Store app's bundled `resources/codex.exe`,
 when available, runs its own short-lived stdio app-server only to create/name an empty internal executor with
-`approvalPolicy: 'never'` and `sandbox: 'read-only'`, then unsubscribes and closes unconditionally. It executes
+`approvalPolicy: 'never'` and `sandbox: 'danger-full-access'`, then unsubscribes and closes unconditionally. It executes
 no task or turn, installs no bridge, pairs no account and repairs no config/requirements/account/permissions.
 Actual tasks remain native. No separate CLI install is needed when the bundled binary is available.
 
@@ -103,8 +103,8 @@ Set `CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1` or `CLAWO_CODEX_DESKTOP_AUTO_BOOTSTRAP=
 without an executor then, the tab reports `RELAY_THREAD_UNCONFIGURED`. Bootstrap failures are surfaced, never
 hidden by selecting an unrelated user thread. Pipe discovery/connect/reconnect and optional normal app
 activation need no manual relay script. New task threads must use a saved native project with an exact `cwd`
-match; projectless creation is explicit, never a fallback to an unrelated project. The bootstrap executor's
-read-only sandbox does not establish read-only enforcement for native task sessions.
+match; projectless creation is explicit, never a fallback to an unrelated project. Desktop chooses permissions
+for task threads separately.
 
 Monitoring is bidirectional: app-originated user turns, tool activity, subagents, models, token/context figures
 and completion are observed too. A delivery receipt distinguishes submitted/running/completed/unconfirmed;

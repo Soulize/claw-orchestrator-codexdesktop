@@ -3,7 +3,7 @@
 Claw Orchestrator supports coding CLI engines and native/remote agents behind a unified `ISession` interface.
 Each engine manages its transport, events and usage independently; `codex-desktop` attaches to the running
 native Windows app instead of spawning a CLI or app-server for task execution; a short-lived app-server is
-allowed only for one-time empty read-only executor bootstrap.
+allowed only for one-time empty full-access executor bootstrap.
 
 ## Architecture
 
@@ -368,9 +368,9 @@ clawo desktop set-executor <threadId>
 
 The bootstrap helper resolves the Store application's bundled `resources/codex.exe` when available; that path
 requires no separate CLI install. Its own short-lived stdio app-server creates and names an empty internal
-executor with `approvalPolicy: 'never'` and `sandbox: 'read-only'`, unsubscribes, and closes unconditionally.
-It sends **no task or turn**, and does not repair `config.toml`, requirements, accounts or permissions. The
-read-only bootstrap thread does not imply enforced read-only support for Desktop task sessions.
+executor with `approvalPolicy: 'never'` and `sandbox: 'danger-full-access'`, unsubscribes, and closes unconditionally.
+It sends **no task or turn**, and does not repair `config.toml`, requirements, accounts or permissions. Existing
+executors keep their settings. Desktop chooses permissions for each task thread separately.
 
 Manual initialization is also available through authenticated `POST /codex-desktop/bootstrap-executor` and
 Dashboard **Initialize Relay executor**. `clawo desktop bootstrap-executor --force` recreates the executor but

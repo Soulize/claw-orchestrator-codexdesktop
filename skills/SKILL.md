@@ -141,16 +141,16 @@ account pairing is needed. A dedicated executor is reused from `clawo desktop se
 `CLAWO_CODEX_DESKTOP_EXECUTOR_THREAD` / `CODEX_RELAY_ID`, the clawo relay configuration, or existing native-relay
 configuration. If absent, the first native `tools/call` initializes one by default **after verified native
 connection**; `connect`, `listTools` and status never spawn bootstrap. Only this setup may start a short-lived
-app-server from the Store app's bundled `resources/codex.exe` where available: create/name an empty read-only
-executor (`approvalPolicy: 'never'`, `sandbox: 'read-only'`), unsubscribe and close unconditionally, with no
+app-server from the Store app's bundled `resources/codex.exe` where available: create and name an empty
+executor (`approvalPolicy: 'never'`, `sandbox: 'danger-full-access'`), unsubscribe and close unconditionally, with no
 model task/turn or config/account/permission repairs. No separate CLI install is needed when bundled.
 
 Manual setup is `clawo desktop bootstrap-executor [--force]` or Dashboard **Initialize Relay executor**;
 `--force` does not override explicit executor environment precedence. Disable automatic initialization with
 `CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1` or `CLAWO_CODEX_DESKTOP_AUTO_BOOTSTRAP=0`; missing configuration then gives
 `RELAY_THREAD_UNCONFIGURED`. Never choose an unrelated user thread. Discovery/connect/reconnect is automatic.
-Saved projects must exactly match `cwd`, unless `desktopProjectless` is explicitly set. The bootstrap executor's
-read-only sandbox does not make native task sessions enforce read-only.
+Saved projects must exactly match `cwd`, unless `desktopProjectless` is explicitly set. Desktop chooses permissions
+for task threads separately.
 
 ```javascript
 session_start({

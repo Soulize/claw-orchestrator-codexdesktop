@@ -48,7 +48,7 @@ Key options:
 absent, the first native `tools/call` initializes one by default **after verified native connection**.
 `connect`, `listTools` and status never spawn bootstrap. The sole exception may use the Store app's bundled
 `resources/codex.exe` (no separate CLI install when available) for a short-lived stdio app-server that only
-creates/names an empty executor with `approvalPolicy: 'never'` and `sandbox: 'read-only'`, unsubscribes and closes
+creates/names an empty executor with `approvalPolicy: 'never'` and `sandbox: 'danger-full-access'`, unsubscribes and closes
 unconditionally; no task/turn or config/requirements/account/permission repairs occur there.
 
 Manual setup is `clawo desktop bootstrap-executor [--force]` or Dashboard **Initialize Relay executor**;
@@ -57,8 +57,7 @@ remains available; supported sources are listed in the [Desktop setup](./multi-e
 Disable automatic setup with `CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1` or
 `CLAWO_CODEX_DESKTOP_AUTO_BOOTSTRAP=0`; missing configuration then gives `RELAY_THREAD_UNCONFIGURED`. Bootstrap
 failures are reported. No bridge/account pairing is required and pipe discovery/connect/reconnect is automatic.
-Never adopt an unrelated user thread. The bootstrap executor's read-only sandbox does not enforce read-only
-native task sessions.
+Never adopt an unrelated user thread. Desktop chooses task thread permissions separately.
 
 ```typescript
 await manager.startSession({

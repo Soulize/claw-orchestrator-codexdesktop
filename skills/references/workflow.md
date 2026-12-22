@@ -855,14 +855,14 @@ opt-in). Existing executor configuration is reused; if absent, default automatic
 native `tools/call` only after verified native pipe connection. `connect`, `listTools` and status never spawn it.
 The one-time exception may launch a short-lived stdio app-server from the Store app's bundled
 `resources/codex.exe` where available (no separate CLI install) solely to create/name an empty internal executor
-with `approvalPolicy: 'never'` and `sandbox: 'read-only'`, then unsubscribe and close unconditionally. It runs no
+with `approvalPolicy: 'never'` and `sandbox: 'danger-full-access'`, then unsubscribe and close unconditionally. It runs no
 task/turn and repairs no config, requirements, accounts or permissions; every goal turn still executes natively.
 
 Manual setup is `clawo desktop bootstrap-executor [--force]` or Dashboard **Initialize Relay executor**;
 `set-executor` remains available, and `--force` never overrides explicit executor environment precedence.
 Disable automatic setup with `CLAWO_CODEX_DESKTOP_NO_BOOTSTRAP=1` or
 `CLAWO_CODEX_DESKTOP_AUTO_BOOTSTRAP=0`; missing configuration then gives `RELAY_THREAD_UNCONFIGURED`. No unrelated
-user thread is substituted. The bootstrap executor's read-only sandbox does not enforce read-only goal turns.
+user thread is substituted. Desktop chooses permissions for goal turns separately.
 See [Desktop setup](./multi-engine.md#native-codex-desktop-engine-codex-desktop).
 
 The Desktop goal surface supports create/confirm/update/pause/resume/clear of clawo's loop. Completion is the

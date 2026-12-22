@@ -155,7 +155,7 @@ MCP server, an ACP agent or an A2A agent, with first-class OpenClaw plugin suppo
 ### Native Codex Desktop
 
 - `src/codex-desktop-relay.ts` — native pipe connection/discovery, dedicated executor configuration and native tool calls.
-- `src/codex-desktop-bootstrap.ts` — one-time empty read-only executor creation via a short-lived app-server; never task/turn execution.
+- `src/codex-desktop-bootstrap.ts` — one-time empty full-access executor creation via a short-lived app-server; never task/turn execution.
 - `src/codex-desktop-state.ts` — local read-only state/metadata, rollout monitoring and durable delivery receipts.
 - `src/persistent-codex-desktop-session.ts` — managed native thread session, observation, capability limits and clawo-managed goals.
 - `src/mcp-bridge-client.ts` — authenticated shared-manager discovery and non-replayed MCP tool dispatch.
@@ -169,7 +169,7 @@ A dedicated executor is reused from explicit `CLAWO_CODEX_DESKTOP_EXECUTOR_THREA
 native `tools/call`, **after a verified native pipe connection**, auto-bootstraps one by default. The narrow
 exception uses the Store app's bundled `resources/codex.exe` where available (no separate CLI installation),
 starts its own short-lived stdio app-server, creates/names an empty internal executor with
-`approvalPolicy: 'never'` and `sandbox: 'read-only'`, unsubscribes, and closes unconditionally. It must execute
+`approvalPolicy: 'never'` and `sandbox: 'danger-full-access'`, unsubscribes, and closes unconditionally. It must execute
 no task/turn and must not repair `config.toml`, requirements, accounts or permissions. `connect`, `listTools`
 and status are observational and never spawn the bootstrap process.
 

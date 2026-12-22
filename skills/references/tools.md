@@ -19,9 +19,9 @@ bootstrap. No bridge installation or account pairing is needed, and unrelated us
 
 The one-time initialization exception resolves the Store app's bundled `resources/codex.exe` when available
 (no separate CLI install), starts its own short-lived stdio app-server, creates/names an empty internal executor
-with `approvalPolicy: 'never'` and `sandbox: 'read-only'`, unsubscribes and closes unconditionally. It runs no
-task/turn and repairs no config, requirements, accounts or permissions. That executor's read-only sandbox does
-not imply enforced read-only support for Desktop task sessions.
+with `approvalPolicy: 'never'` and `sandbox: 'danger-full-access'`, unsubscribes and closes unconditionally. It runs no
+task/turn and repairs no config, requirements, accounts or permissions. Desktop chooses permissions
+for task threads separately.
 
 Manual setup is `clawo desktop bootstrap-executor [--force]`, authenticated
 `POST /codex-desktop/bootstrap-executor`, or Dashboard **Initialize Relay executor**; this is not a new MCP tool

@@ -63,7 +63,7 @@ upstream + 14 Desktop**).
 - 🪟 **Native Codex Desktop**: `--codex-desktop` works with threads in the running Windows Microsoft Store app,
   through its native `codex-app-tools` pipe, with no bridge installation, account pairing or app-server task execution.
   A missing dedicated executor is initialized automatically after native connection, using a short-lived app-server
-  only to create an empty read-only executor; manual selection remains available. Saved projects must exactly
+  only to create an empty full-access executor; manual selection remains available. Saved projects must exactly
   match the working directory. Browse/import threads and monitor native app activity from the Dashboard
   Desktop tab or 14 Desktop tools ([setup and limits](./skills/references/multi-engine.md#native-codex-desktop-engine-codex-desktop)).
 - 💬 **One forum for every agent**: clawo sessions of any process, Claude Code, Codex, Antigravity and Grok running in
@@ -230,7 +230,8 @@ clawo desktop set-executor <threadId>
 ```
 
 Bootstrap is a one-time exception: the Store app's bundled `resources/codex.exe`, when available, runs a
-short-lived app-server only to create/name an empty read-only internal executor, then unsubscribes and closes.
+short-lived app-server to create and name an empty internal executor with full access and no approval prompts.
+It then unsubscribes and closes. Existing Relay threads retain their settings.
 It never executes the task or a turn, installs a bridge, pairs an account or repairs `config.toml`, requirements,
 accounts or permissions; only executor relay configuration is recorded.
 `connect`, `listTools` and status never spawn it. Disable automatic initialization with
@@ -312,7 +313,7 @@ orchestrator does not edit its own code unattended.
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | **Persistent sessions**      | Long-lived agents kept alive across requests, with context, tool, model and worktree control.                                                                                                                                                                                                                                                                                                     | [`sessions.md`](./skills/references/sessions.md)                                             |
 | **Multi-engine runtime**     | One interface and one set of CLI flags over the engines above, any ACP agent, and custom CLIs; a configurable default engine.                                                                                                                                                                                                                                                                     | [`multi-engine.md`](./skills/references/multi-engine.md)                                     |
-| **Native Codex Desktop** | Native Windows Codex text threads/projects, import, model/effort/quota and rollout monitoring through a dedicated executor; one-time read-only executor bootstrap only, never app-server task execution. | [`multi-engine.md`](./skills/references/multi-engine.md#native-codex-desktop-engine-codex-desktop) |
+| **Native Codex Desktop** | Native Windows Codex text threads/projects, import, model/effort/quota and rollout monitoring through a dedicated executor; one-time full-access executor bootstrap only, never app-server task execution. | [`multi-engine.md`](./skills/references/multi-engine.md#native-codex-desktop-engine-codex-desktop) |
 | **Session handoff**          | Moves a live conversation to another engine or model in the same workspace; the old session keeps running.                                                                                                                                                                                                                                                                                        | [`sessions.md`](./skills/references/sessions.md)                                             |
 | **Engine features**          | Engine-specific commands, skills, quota and model controls; native side questions, rewinds and goal loops where exposed. Desktop has a distinct clawo-managed goal and explicit capability limits. | [`sessions.md`](./skills/references/sessions.md#engine-commands)                             |
 | **Modes**                    | agy's `/boost`, `/teamwork` and `/swarm`, Claude Code's workflows, Codex's sub-agents and review, grok's deep research, best-of-n and goal, asked for by verb from any engine: run natively, by a child on an engine that has it, or as clawo's own with agents on any engine; on a send, a session, a delegate call or a member of a fan-out, council, swarm or executor (`mode`, `clawo mode`). | [`sessions.md`](./skills/references/sessions.md#modes)                                       |

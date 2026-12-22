@@ -888,7 +888,7 @@ describe('Codex Desktop manager and shared MCP integration', () => {
         'thread/unsubscribe',
       ]);
       expect(clients[0].traffic.slice(1)).toEqual([
-        { method: 'thread/start', params: { cwd: home, approvalPolicy: 'never', sandbox: 'read-only' } },
+        { method: 'thread/start', params: { cwd: home, approvalPolicy: 'never', sandbox: 'danger-full-access' } },
         {
           method: 'thread/name/set',
           params: { threadId: 'bootstrap-only-executor-1', name: DEFAULT_RELAY_EXECUTOR_TITLE },
