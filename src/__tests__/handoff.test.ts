@@ -343,7 +343,7 @@ async function startWithHistory(): Promise<void> {
 }
 
 describe('handoffSession', () => {
-  it('leaves a Desktop handoff to the destination without copying a privileged caller', async () => {
+  it('preserves the requested grants up to the Desktop adapter on handoff', async () => {
     await manager.startSession({
       name: 'source',
       cwd: FAKE_HOME,
@@ -355,9 +355,9 @@ describe('handoffSession', () => {
     await manager.sendMessage('source', 'task');
     await manager.handoffSession('source', { engine: 'codex-desktop' });
     const target = configs.get('source-codex-desktop')!;
-    expect(target.permissionMode).toBe('default');
-    expect(target.sandboxMode).toBeUndefined();
-    expect(target.dangerouslySkipPermissions).not.toBe(true);
+    expect(target.permissionMode).toBe('bypassPermissions');
+    expect(target.sandboxMode).toBe('danger-full-access');
+    expect(target.dangerouslySkipPermissions).toBe(true);
   });
   it('starts the named ACP agent when the target engine is acp', async () => {
     await startWithHistory();

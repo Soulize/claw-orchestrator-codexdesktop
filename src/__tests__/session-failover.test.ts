@@ -384,6 +384,21 @@ describe('a session with fallbackEngines', () => {
     });
   });
 
+  it('retains requested permissions for validation when a usage limit moves a session to Desktop', async () => {
+    await start({
+      dangerouslySkipPermissions: true,
+      sandboxMode: 'danger-full-access',
+      fallbackEngines: ['codex-desktop'],
+    });
+    behaviour.grok = () => ({ throw: GROK_LIMIT });
+    await mgr.sendMessage('s', 'continue');
+    expect(on('s', 'codex-desktop').config).toMatchObject({
+      permissionMode: 'bypassPermissions',
+      dangerouslySkipPermissions: true,
+      sandboxMode: 'danger-full-access',
+    });
+  });
+
   it('resumed by name after a move, goes on from the engine it runs on, with the engine it started on still in its ring', async () => {
     await start({ fallbackEngines: ['codex:gpt-5.5', 'agy'] });
     behaviour.grok = () => ({ throw: GROK_LIMIT });

@@ -352,15 +352,6 @@ function withoutReach(fields: Partial<SessionConfig>): Partial<SessionConfig> {
   return out;
 }
 
-/** A Desktop destination chooses its own policy. Never copy a grant from
- * another engine. Keep restrictions so an unsupported boundary fails closed. */
-function desktopTargetDefaults(fields: Partial<SessionConfig>): void {
-  if (fields.permissionMode && ['default', 'acceptEdits', 'auto', 'bypassPermissions'].includes(fields.permissionMode))
-    delete fields.permissionMode;
-  if (fields.sandboxMode === 'danger-full-access') delete fields.sandboxMode;
-  delete fields.dangerouslySkipPermissions;
-}
-
 /**
  * The error of a turn the engine stopped at its turn limit (`maxTurns`, the limit the session passed). Claude
  * Code ends such a turn with a result event of subtype `error_max_turns` and no `result` text, so without this
@@ -395,7 +386,6 @@ function failoverStartConfig(config: SessionConfig, target: FallbackTarget, from
     delete next.sandboxMode;
     delete next.permissionMode;
   }
-  if (target.engine === 'codex-desktop') desktopTargetDefaults(next);
   return next;
 }
 
@@ -2090,7 +2080,6 @@ export class SessionManager {
     const engine: EngineType = config.engine || persisted?.engine || defaultEngine();
     requireEngine(engine);
     const { fields: configured, generalModel } = sessionDefaults(engine);
-    if (engine === 'codex-desktop') desktopTargetDefaults(configured);
     // A resume id belongs to the engine that issued it. A start under the same
     // name on another engine (an Autoloop role rebound to a new engine) begins a
     // new conversation instead of handing that engine a foreign id.
@@ -2136,10 +2125,7 @@ export class SessionManager {
       ...(parentDirs?.length ? { instructionDirs: parentDirs } : {}),
       name,
       cwd: config.cwd || persisted?.cwd || process.cwd(),
-      permissionMode:
-        config.permissionMode ||
-        defaults.permissionMode ||
-        (engine === 'codex-desktop' ? 'default' : this.pluginConfig.defaultPermissionMode),
+      permissionMode: config.permissionMode || defaults.permissionMode || this.pluginConfig.defaultPermissionMode,
       effort:
         config.effort ||
         (engine === 'codex-desktop' ? persisted?.effort : undefined) ||
@@ -6032,7 +6018,6 @@ export class SessionManager {
       // As set; unset, the target engine's default applies, as on failover.
       turnNote: source.config.turnNote,
     };
-    if (opts.engine === 'codex-desktop') desktopTargetDefaults(inherited);
     // A session that reads only reads on the engine it hands off to too, whatever way its own
     // engine had; skipping permission checks is a writer's setting and stays behind.
     if (readsOnly(source.config)) {

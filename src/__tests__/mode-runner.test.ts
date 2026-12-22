@@ -775,9 +775,15 @@ describe("the session's limits", () => {
     expect(limitsOf('agy', { sandboxMode: 'read-only' })).toMatchObject({ sandboxMode: 'read-only' });
   });
 
-  it('uses target Desktop defaults without importing writer grants and retains mandatory read-only limits', () => {
+  it('forwards Desktop delegate grants and mandatory limits without adding a sandbox for ordinary sessions', () => {
     expect(childLimits(limitsOf('claude', { permissionMode: 'acceptEdits' }), 'codex-desktop')).toEqual({});
-    expect(childLimits(limitsOf('codex', { sandboxMode: 'danger-full-access' }), 'codex-desktop')).toEqual({});
+    expect(childLimits(limitsOf('claude', { permissionMode: 'bypassPermissions' }), 'codex-desktop')).toEqual({
+      permissionMode: 'bypassPermissions',
+    });
+    expect(childLimits(limitsOf('codex', { sandboxMode: 'danger-full-access' }), 'codex-desktop')).toEqual({
+      permissionMode: 'bypassPermissions',
+      sandboxMode: 'danger-full-access',
+    });
     expect(childLimits(limitsOf('agy', { sandboxMode: 'read-only' }), 'codex-desktop')).toMatchObject({
       sandboxMode: 'read-only',
     });

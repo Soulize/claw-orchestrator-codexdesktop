@@ -177,6 +177,8 @@ describe('PersistentCodexDesktopSession', () => {
   it.each([
     { permissionMode: 'plan' as const },
     { permissionMode: 'bypassPermissions' as const },
+    { dangerouslySkipPermissions: true },
+    { sandboxMode: 'danger-full-access' as const },
     { sandboxMode: 'read-only' as const },
     { sandboxMode: 'workspace-write' as const },
     { restricted: true },

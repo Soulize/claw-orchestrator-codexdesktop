@@ -388,10 +388,16 @@ not an acceptable substitute. Set `desktopProjectless: true` / `--desktop-projec
 creation is intended. `resumeSessionId` attaches to the selected native thread; `forkSession` requests a native
 fork. Associations survive control-server restarts and are restored by the shared manager.
 
-**目标端权限** 由正在运行的 Codex Desktop 选择新线程的原生权限。Clawo 不把调用方的
-完全访问、跳过审批等设置传给 Desktop。委派创建的线程可能使用工作区写入和按需审批，
-即使交互窗口选择了完全访问。原生子代理使用派生时父轮次的权限。对目标有明确只读等
-约束时，如原生接口无法执行该约束，Clawo 会拒绝启动。
+**跨引擎权限** 会话交接、额度切换和智能体委派会把权限请求交给目标引擎校验。
+Clawo 保留来源会话已有的提权设置和只读限制。普通 Desktop 委派没有指定沙箱时，
+Clawo 沿用原生权限选择。目标适配器无法执行明确要求的权限时，会在提交前报错。
+
+**Desktop 权限边界** 在 Windows Desktop 26.1215.9514.0 中，`create_thread` 和
+`send_message_to_thread` 都没有指定沙箱或审批策略的参数。Desktop 可以采用可用的
+原生来源线程权限。Clawo 的调用上下文是专用 Relay 线程。缺少可用的来源权限时，
+委派创建的线程即使遇到“完全访问”的默认选项，也可能使用工作区写入和按需审批。
+需要完全访问时，在 Desktop 目标会话中先选择该权限，再发起任务。原生子代理使用
+派生时父轮次的权限。用 `codex_desktop_inspect` 的 `lastTurnPermissions` 核对实际执行权限。
 
 **首轮回执** 如果创建时没有返回轮次 ID，Clawo 会核对原生委派的来源、工具名和输入摘要。
 等待超时后用原来的 `deliveryId` 再次调用 `codex_desktop_wait`，无需重新发送任务。

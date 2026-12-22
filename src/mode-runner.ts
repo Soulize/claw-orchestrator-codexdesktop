@@ -159,12 +159,13 @@ export function childLimits(limits: SessionLimits, target: EngineType): ChildLim
   const problem = toolLimitsProblem(target, limits);
   if (problem) throw new Error(problem);
   const held = heldPermissions({}, target, limits);
-  // Desktop chooses its native policy. Do not synthesize a CLI sandbox
-  // or copy a grant. Real sandbox/plan constraints must still fail closed.
+  // A normal Desktop delegate needs no synthetic CLI sandbox. Keep inherited
+  // grants and actual constraints visible to the destination's validation.
   if (
     target === 'codex-desktop' &&
-    (limitsBypass(limits) ||
-      (!limits.sandboxMode && ['default', 'acceptEdits', 'auto'].includes(limits.permissionMode ?? '')))
+    !limitsBypass(limits) &&
+    !limits.sandboxMode &&
+    ['default', 'acceptEdits', 'auto'].includes(limits.permissionMode ?? '')
   )
     return {};
   const sandboxMode =
