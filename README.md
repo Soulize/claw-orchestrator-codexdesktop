@@ -120,6 +120,15 @@ the agents cannot edit. They can be used together.
 Requires Node 22+ and an installed/authenticated engine CLI (`claude`, `codex`, `agy`, `grok` or `opencode`),
 or the Windows Microsoft Store Codex app (a dedicated Desktop executor is reused or initialized on first use).
 
+### 中文多智能体监控中心
+
+启动 `clawo serve` 后打开[监控中心](http://127.0.0.1:18796/dashboard)。首次登录时使用本机
+`~/.openclaw/server-token` 中的服务令牌。顶部列表按状态筛选，左侧按引擎和项目筛选。
+可以直接查看本机 Codex Desktop、Claude Code 和 Antigravity CLI 的会话，展开工具活动，
+沿调用关系查看子智能体。查看记录无需导入，接管或恢复后可以继续发送消息。
+
+[使用说明](./skills/references/dashboard.md) · [原版编排面板](http://127.0.0.1:18796/dashboard?view=classic)
+
 ### Select engines and features
 
 Save a deployment profile at `~/.claw-orchestrator/deployment.json` to use the same selection

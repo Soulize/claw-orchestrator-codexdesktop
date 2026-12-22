@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>登录 · Claw 监控中心</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #f7f8fa;
+        color: #20232d;
+        font:
+          14px/1.7 'Segoe UI',
+          'Microsoft YaHei UI',
+          sans-serif;
+      }
+      main {
+        width: min(418px, 92vw);
+        padding: 34px;
+        border-radius: 20px;
+        background: white;
+        border: 1px solid #e2e3ea;
+        box-shadow: 0 12px 52px #22234c0c;
+      }
+      h1 {
+        margin: 0;
+        font-size: 21px;
+      }
+      p {
+        font-size: 13px;
+        color: #626879;
+      }
+      input,
+      button {
+        width: 100%;
+        padding: 12px;
+        border-radius: 9px;
+        border: 1px solid #dddfea;
+        font: inherit;
+        line-height: 1.4;
+      }
+      button {
+        color: white;
+        background: #6957e8;
+        border: none;
+        font-weight: 600;
+        margin-top: 12px;
+        cursor: pointer;
+      }
+      input {
+        margin-top: 5px;
+      }
+      input:focus {
+        outline: 2px solid #6957e8;
+      }
+      code {
+        display: block;
+        color: #423b76;
+        background: #f5f4fd;
+        padding: 8px;
+        border-radius: 6px;
+        font-size: 13px;
+        user-select: all;
+      }
+      label {
+        font-weight: 500;
+      }
+      #error {
+        color: #bf4250;
+      }
+      svg {
+        vertical-align: middle;
+        margin-right: 11px;
+      }
+      details {
+        margin-top: 18px;
+        color: #60657a;
+        font-size: 12px;
+      }
+      summary {
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>
+        <svg viewBox="0 0 32 32" width="31" height="31">
+          <rect width="32" height="32" rx="9" fill="#6957e8"></rect>
+          <path
+            d="M6 21L12 8M13 24L20 8M21 21L26 10"
+            stroke="white"
+            stroke-width="3.3"
+            stroke-linecap="round"
+          ></path></svg
+        >Claw 监控中心
+      </h1>
+      <p>使用当前设备的 Claw 服务令牌登录。登录后可以查看会话、操作智能体和管理任务。</p>
+      <form>
+        <label
+          >服务令牌<input id="key" type="password" required placeholder="粘贴本机服务令牌" autocomplete="off" /></label
+        ><button>进入监控中心</button>
+        <div id="error" role="alert"></div>
+      </form>
+      <details>
+        <summary>在哪里找到令牌？</summary>
+        <p>在运行 Claw 的电脑上打开以下文件，复制其中的内容。请妥善保管令牌。</p>
+        <code>~/.openclaw/server-token</code>
+      </details>
+    </main>
+    <script>
+      document.querySelector('form').onsubmit = async (event) => {
+        event.preventDefault();
+        const button = document.querySelector('button'),
+          key = document.querySelector('#key');
+        button.disabled = true;
+        try {
+          const r = await fetch('/login', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + key.value.trim() },
+            cache: 'no-store',
+          });
+          if (r.status !== 204) throw new Error('请检查服务令牌后重试。');
+          key.value = '';
+          location.reload();
+        } catch {
+          document.querySelector('#error').textContent = '登录失败，请检查服务令牌和本机服务状态。';
+        } finally {
+          button.disabled = false;
+        }
+      };
+    </script>
+  </body>
+</html>

@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Chinese monitoring dashboard at `/dashboard` with local session discovery, activity timelines,
+  linked subagent previews, usage and controls. The original dashboard remains at `/dashboard?view=classic`.
+
 - `codex-desktop`: native Windows Microsoft Store Codex sessions through the public-reference
   `codex-app-tools` pipe, without app-server task execution, bridge installation or account pairing. An existing
   dedicated executor is reused; after native connection is verified, the first native tool call can initialize

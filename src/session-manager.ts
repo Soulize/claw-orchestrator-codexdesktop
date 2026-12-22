@@ -497,7 +497,8 @@ import {
   type ExecutorOutcome,
   type ExecutorSpec,
 } from './orchestrator.js';
-import { TextJoiner } from './turn-stream.js';
+import { TextJoiner, turnStreamEvent } from './turn-stream.js';
+import type { Activity } from './dashboard/history.js';
 import {
   commandDefaultTimeoutMs,
   commandWord,
@@ -832,6 +833,7 @@ const WORKFLOW_ROUTE = 'workflow/start';
 
 interface ManagedSession {
   session: ISession;
+  monitor?: { started: number; activity: Activity[]; lastNotice: number; ended?: number; error?: string };
   config: SessionConfig;
   /** What the session's engine processes are told of it (`CLAWO_MEMBER_*`): a plain session's only. */
   memberEnv?: Record<string, string>;
@@ -2900,7 +2902,8 @@ export class SessionManager {
       // the sender, as the block is completed and from the whole reply.
       const relay = this._messaging.replyRelay(name, { replyTo: answerTo, answers: msgInbox?.ids });
       let streamed = '';
-      if (options.onEvent || options.onChunk || relay || swarm) {
+      const observing = this._sessionEvents.listenerCount('event') > 0;
+      if (options.onEvent || options.onChunk || relay || swarm || observing) {
         // A throwing user callback must not corrupt the turn or leave the
         // sendChain unreleased — isolate each invocation.
         const safe = (fn: () => void): void => {
@@ -2916,6 +2919,7 @@ export class SessionManager {
         sendOpts.callbacks = {
           onText: (raw: string) => {
             const text = joiner.text(raw);
+            if (observing) safe(() => this.monitorEvent(name, managed, { kind: 'assistant', text }));
             safe(() => options.onChunk?.(text));
             safe(() => options.onEvent?.({ type: 'text', result: text } as StreamEvent));
             if (relay || swarm) {
@@ -2930,10 +2934,12 @@ export class SessionManager {
           // Grok `tool_call`), which would otherwise replace the one that says what this is.
           onToolUse: (event: unknown) => {
             joiner.boundary();
+            if (observing) safe(() => this.monitorTool(name, managed, event, 'tool_use'));
             safe(() => options.onEvent?.({ ...(event as object), type: 'tool_use' } as StreamEvent));
           },
           onToolResult: (event: unknown) => {
             joiner.boundary();
+            if (observing) safe(() => this.monitorTool(name, managed, event, 'tool_result'));
             safe(() => options.onEvent?.({ ...(event as object), type: 'tool_result' } as StreamEvent));
           },
         };
@@ -3008,6 +3014,8 @@ export class SessionManager {
         };
         // Cleared before the turn is handed out: a swarm that ends on it stops it with its own reason.
         managed.halted = undefined;
+        managed.monitor = { started: Date.now(), activity: [], lastNotice: 0 };
+        this.monitorEvent(name, managed, { kind: 'user', text: message });
         onDispatch?.();
         swarm?.handed(name, swarmInbox?.ids ?? [], turnId);
         if (msgInbox) this._messaging.handed(name, msgInbox.ids, turnId);
@@ -3230,6 +3238,11 @@ export class SessionManager {
         swarm?.turnEnded(name, { text: '', error: turnError });
         throw thrown;
       } finally {
+        if (managed.monitor && !managed.monitor.ended) {
+          managed.monitor.ended = Date.now();
+          managed.monitor.error = turnError;
+          this._sessionEvents.emit('event', { type: 'turn-ended', name });
+        }
         budgetWatch?.stop();
         // A turn stopped at its spend cap: so is the background work it left running, which would
         // spend on past the cap with no turn to stop. Nobody waits for it.
@@ -8530,6 +8543,71 @@ export class SessionManager {
   onSessionEvent(listener: (event: { name?: string; type: string; [key: string]: unknown }) => void): () => void {
     this._sessionEvents.on('event', listener);
     return () => this._sessionEvents.off('event', listener);
+  }
+
+  // EventSource carries invalidations only. Readers request a bounded projection of
+  // the selected thread, never the transport credentials or model's private events.
+  private monitorEvent(name: string, managed: ManagedSession, event: Activity) {
+    const live = managed.monitor;
+    if (!live || live.ended) return;
+    const now = Date.now(),
+      last = live.activity.at(-1);
+    if (last && event.kind === 'assistant' && last.kind === 'assistant')
+      last.text = (last.text + event.text).slice(-32000);
+    else live.activity.push({ ...event, text: event.text.slice(0, 16000), at: now });
+    if (live.activity.length > 80) live.activity.splice(1, 1);
+    if (now - live.lastNotice > 900) {
+      live.lastNotice = now;
+      this._sessionEvents.emit('event', { type: 'turn-activity', name });
+    }
+  }
+
+  private monitorTool(name: string, managed: ManagedSession, raw: unknown, type: 'tool_use' | 'tool_result') {
+    const mapped = turnStreamEvent({ ...(raw as object), type } as StreamEvent);
+    if (!mapped || mapped.event === 'text') return;
+    const data = mapped.data;
+    this.monitorEvent(name, managed, {
+      kind: type === 'tool_use' ? 'tool' : 'result',
+      label: data.name,
+      id: data.id,
+      status: data.isError ? 'error' : type === 'tool_use' ? 'active' : 'done',
+      text: JSON.stringify(data.input ?? data.detail.output ?? data.detail.result ?? '') ?? '',
+    });
+  }
+
+  monitorSessions() {
+    return [...this.sessions].map(([name, m]) => ({
+      info: this._toSessionInfo(name, m),
+      busy: m.session.isBusy || !!m.sendChain || !!m.orchestration,
+      run: m.config.ownerRunId,
+      updated: m.lastActivity,
+      effort: m.config.effort,
+      started: m.monitor?.started,
+      ended: m.monitor?.ended,
+      error: m.monitor?.error,
+      current: m.monitor?.activity.at(-1)?.label,
+    }));
+  }
+
+  monitorMessages(name: string): Activity[] {
+    const m = this._getSession(name);
+    const messages: Activity[] = (m.transcript?.entries ?? []).map((e) => ({ kind: e.role, text: e.text }));
+    const live = m.monitor;
+    if (!live) return messages;
+    if (live.ended && !live.error) {
+      const answer = messages.at(-1);
+      if (answer?.kind === 'assistant') {
+        const tools = live.activity.filter((e) => e.kind === 'tool' || e.kind === 'result');
+        messages.splice(-1, 0, ...tools);
+        answer.at = live.ended;
+      }
+      return messages;
+    }
+    return [
+      ...messages,
+      ...live.activity,
+      ...(live.error ? [{ kind: 'error' as const, text: live.error, at: live.ended }] : []),
+    ];
   }
 
   sessionsOverview(): Record<string, unknown> {

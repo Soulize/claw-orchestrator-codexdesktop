@@ -1,6 +1,38 @@
 # Dashboard
 
-The dashboard is a single-page HTML app served by the orchestrator's embedded
+## 中文监控中心
+
+打开 `http://127.0.0.1:18796/dashboard` 或 `/dash`。首次登录时粘贴运行服务的电脑上
+`~/.openclaw/server-token` 中的令牌。若设置了 `OPENCLAW_SERVER_TOKEN`，请使用设置的令牌。
+令牌拥有完整控制权限，请仅在可信的本机页面或受保护的 HTTPS 地址使用。
+
+- **全部会话** 按主会话计数，可按智能体、项目、状态和更新时间筛选。用 Ctrl+K 搜索，
+  可输入标题、模型、路径或会话 ID。置顶、外观和侧栏宽度保存在当前浏览器。
+- **对话与活动日志** 展开活动查看工具输入和输出。可以逐页加载早期记录，较长的 Desktop
+  回合还可单独加载本轮早期步骤。工具输出按来源和大小限制截取。
+- **调用关系** 展示原生父子会话、委派、执行器、协作成员和工作流记录中的明确关联。
+  在主会话里点子会话，右侧可预览最近 60 项，点展开图标进入完整视图。Ctrl+点击会话可新开标签。
+- **用量** 显示来源报告的输入、输出、缓存、费用和上下文占用。缺少读数时显示横线。
+  “查看引擎额度”会调用启用引擎的额度查询。右侧柱状图按每条主会话最后更新的日期计数。
+- **导入与恢复** 查看原生对话无需接管。导入 Codex Desktop 会关联原线程。
+  恢复 Claude Code 或 Antigravity CLI 会用原生会话 ID 启动受管会话，请避免两个客户端向同一会话同时写入。
+  在受管会话内用 Ctrl+Enter 发送。Desktop 的原生中断和审批请用右上角的打开按钮回到客户端处理。
+- **编排任务** 展示已启用的工作流和自动迭代。要配置高级工作流或管理 Relay，请打开左下角的
+  [原版面板](http://127.0.0.1:18796/dashboard?view=classic)。
+
+监控数据来自本机 Claw 实例及运行这个实例的用户目录。启用 `core` 后，监控中心按
+`deployment.json` 的引擎名单读取原生会话索引。Desktop 使用本机线程库和最近会话接口，
+Claude Code 使用项目 JSONL 与活动进程标记，Antigravity CLI 使用会话摘要和可用的轨迹文件。
+仅有历史记录时显示“历史”，无可确认的父子记录时独立列出。Claw 事件会触发刷新，
+可见页面也会定期更新本机索引。面板不向外部服务上传会话数据。
+
+The sidebar width controls, grouped activity rows, subagent panel and provider glyphs adapt
+[T3 Code](https://github.com/pingdotgg/t3code/tree/f0836ddf12e88d97c55392723bbf6c2bbee4fa25/apps/web/src).
+The [MIT notice](../../src/dashboard/T3-LICENSE.txt) ships with the dashboard.
+
+## Classic dashboard
+
+The classic dashboard at `/dashboard?view=classic` is a single-page HTML app served by the orchestrator's embedded
 HTTP server. It lets you **launch and observe** Council sessions, Autoloop
 runs and Forge (Ultraapp) builds, browse durable workflow runs, and manage native Codex Desktop threads, from a
 browser — no CLI, no webchat, no plugin tool calls needed.
@@ -8,10 +40,6 @@ browser — no CLI, no webchat, no plugin tool calls needed.
 With a [deployment profile](./mcp.md#deployment-profiles), the dashboard shows the available
 tabs. Council and Runs follow `modes`, Forge follows `ultraapp`, and the Desktop tab uses
 `core` and `codex-desktop`. Disabling UltraApp also skips the Forge listener on port 19000.
-
-URL: `http://127.0.0.1:18796/dash` (or `/dashboard`) locally, or whatever public
-hostname you front the embedded server with (the recommended setup uses a
-path-based reverse proxy, e.g. `https://<your-host>/dash`).
 
 ## Tabs
 

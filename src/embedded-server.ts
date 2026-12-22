@@ -8,6 +8,7 @@
  */
 
 import * as http from 'node:http';
+import { Monitor } from './dashboard/monitor-service.js';
 import { deployment, DeploymentDeniedError, engineEnabled, routeEnabled } from './deployment.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -125,6 +126,11 @@ const READ_ROUTES = new Set([
   '/dashboard',
   '/dashboard/',
   '/dashboard/index.html',
+  '/dashboard/monitor.css',
+  '/dashboard/monitor.js',
+  '/dashboard/T3-LICENSE.txt',
+  '/monitor/overview',
+  '/monitor/detail',
   '/dash',
   '/dash/',
   '/session/list',
@@ -398,6 +404,7 @@ export interface HttpTool {
 }
 
 export class EmbeddedServer {
+  private monitor?: Monitor;
   private server: http.Server | null = null;
   private manager: SessionManager;
   private port: number;
@@ -829,6 +836,22 @@ export class EmbeddedServer {
       const cookieOk = sameSecret(cookieToken, liveToken);
 
       if (!bearerOk && !queryOk && !cookieOk) {
+        if (
+          req.method === 'GET' &&
+          ['/dashboard', '/dashboard/', '/dashboard/index.html', '/dash', '/dash/'].includes(path) &&
+          req.headers.accept?.includes('text/html')
+        ) {
+          const html = fs.readFileSync(new URL('./dashboard/login.html', import.meta.url), 'utf8');
+          res.writeHead(401, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer',
+            'Content-Security-Policy':
+              "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+          });
+          res.end(html);
+          return;
+        }
         res.writeHead(401, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
@@ -843,8 +866,15 @@ export class EmbeddedServer {
       // First-touch via query token → persist as cookie so subsequent same-origin
       // requests (including EventSource) authenticate without exposing the token
       // in URLs / referrers / access logs.
-      if (queryOk && !cookieOk) {
+      const login = path === '/login' && req.method === 'POST' && bearerOk;
+      if ((queryOk && !cookieOk) || login) {
         res.setHeader('Set-Cookie', `clawo_auth=${liveToken}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400`);
+      }
+      if (login) {
+        req.resume();
+        res.writeHead(204, { 'Cache-Control': 'no-store' });
+        res.end();
+        return;
       }
     }
 
@@ -976,6 +1006,19 @@ export class EmbeddedServer {
       }
 
       // ─── Session Routes ──────────────────────────────────────────
+
+      if (path === '/monitor/overview' || path === '/monitor/detail') {
+        res.setHeader('Cache-Control', 'no-store');
+        this.monitor ??= new Monitor(this.manager);
+        if (path === '/monitor/overview')
+          json(200, { ok: true, ...(await this.monitor.snapshot(pick('refresh') === '1')) });
+        else {
+          const detail = await this.monitor.detail(pick('id') ?? '', pick('cursor'));
+          if (!detail) json(404, { ok: false, error: '会话不存在或已从监控列表移除' });
+          else json(200, { ok: true, ...detail });
+        }
+        return;
+      }
 
       if (path === '/session/start') {
         if (body.cwd) body.cwd = sanitizeCwd(body.cwd as string);
@@ -1484,6 +1527,9 @@ export class EmbeddedServer {
         path === '/dashboard' ||
         path === '/dashboard/' ||
         path === '/dashboard/index.html' ||
+        path === '/dashboard/monitor.css' ||
+        path === '/dashboard/monitor.js' ||
+        path === '/dashboard/T3-LICENSE.txt' ||
         path === '/dash' ||
         path === '/dash/'
       ) {
@@ -1493,8 +1539,18 @@ export class EmbeddedServer {
         const here = pathMod.dirname(urlMod.fileURLToPath(import.meta.url));
         let dir = here;
         let file = null;
+        const asset =
+          path === '/dashboard/monitor.css'
+            ? 'monitor.css'
+            : path === '/dashboard/monitor.js'
+              ? 'monitor.js'
+              : path === '/dashboard/T3-LICENSE.txt'
+                ? 'T3-LICENSE.txt'
+                : query.get('view') === 'classic'
+                  ? 'index.html'
+                  : 'monitor.html';
         for (let i = 0; i < 8; i++) {
-          const candidate = pathMod.join(dir, 'src', 'dashboard', 'index.html');
+          const candidate = pathMod.join(dir, 'src', 'dashboard', asset);
           if (fsMod.existsSync(candidate)) {
             file = candidate;
             break;
@@ -1508,12 +1564,31 @@ export class EmbeddedServer {
           return;
         }
         const html = fsMod.readFileSync(file, 'utf-8');
+        const mime = asset.endsWith('.css')
+          ? 'text/css'
+          : asset.endsWith('.js')
+            ? 'text/javascript'
+            : asset.endsWith('.txt')
+              ? 'text/plain'
+              : 'text/html';
         res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Type': mime + '; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff',
+          'Referrer-Policy': 'no-referrer',
+          ...(asset === 'monitor.html'
+            ? {
+                'Content-Security-Policy':
+                  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'self'; base-uri 'none'",
+              }
+            : {}),
           'Cache-Control': 'no-cache',
         });
         const policy = deployment();
-        res.end(policy ? html.replace('<body>', `<body data-deployment='${JSON.stringify(policy)}'>`) : html);
+        res.end(
+          asset === 'index.html' && policy
+            ? html.replace('<body>', `<body data-deployment='${JSON.stringify(policy)}'>`)
+            : html,
+        );
         return;
       }
 
