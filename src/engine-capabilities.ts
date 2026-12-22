@@ -14,6 +14,7 @@
 
 import * as os from 'node:os';
 import { modeDefaults } from './clawo-config.js';
+import { deployedTargets, engineEnabled, featureEnabled, requireEngine } from './deployment.js';
 import { quotaEngines } from './engine-quota.js';
 import { mcpTransports } from './mcp-servers.js';
 import {
@@ -162,6 +163,7 @@ export function autoModeRoutes(
   } = {},
 ): Partial<Record<ModeVerb, ModeCapability>> {
   const out: Partial<Record<ModeVerb, ModeCapability>> = {};
+  if (!featureEnabled('modes')) return out;
   const ctx = modeRouteContext(
     {
       target,
@@ -312,7 +314,8 @@ export async function probeEngineCapabilities(
   host: ProbeHost,
 ): Promise<EngineCapabilities[]> {
   if (engine !== undefined && !ENGINE_TYPES.includes(engine)) throw new Error(`unknown engine '${String(engine)}'`);
-  const engines = engine ? [engine] : ENGINE_TYPES.filter((e) => e !== 'gemini');
+  if (engine) requireEngine(engine);
+  const engines = engine ? [engine] : ENGINE_TYPES.filter((e) => e !== 'gemini' && engineEnabled(e));
   type Probe = { engine: EngineType; variant?: string; customEngine?: CustomEngineConfig };
   const probes = engines.flatMap((e): Probe[] =>
     e === 'custom'
@@ -342,6 +345,7 @@ export async function probeEngineCapabilities(
         customEngine: p.customEngine,
         images: host.images(p.engine),
         source: 'engine',
+        modes: { target: p.engine, allowedEngines: deployedTargets() },
         ...(p.variant ? { variant: p.variant } : {}),
         ...(version ? { version } : {}),
       });

@@ -20,6 +20,7 @@ import path from 'node:path';
 import { ENGINE_TYPES, type EngineType, type SessionConfig } from './types.js';
 import { SESSION_START_PROPERTIES } from './session-params.js';
 import { MODE_VERBS, modeVerbOf, type ModeVerb } from './modes.js';
+import { deployment } from './deployment.js';
 
 export const FACTORY_DEFAULT_ENGINE: EngineType = 'claude';
 
@@ -207,7 +208,9 @@ function matchesType(type: string, v: unknown): boolean {
 /** The engine a session runs on when its caller names none. */
 export function defaultEngine(): EngineType {
   const e = loadConfig().config.defaults?.engine;
-  return typeof e === 'string' ? (e as EngineType) : FACTORY_DEFAULT_ENGINE;
+  const preferred = typeof e === 'string' ? (e as EngineType) : FACTORY_DEFAULT_ENGINE;
+  const policy = deployment();
+  return policy && !policy.engines.includes(preferred) ? policy.engines[0] : preferred;
 }
 
 /**

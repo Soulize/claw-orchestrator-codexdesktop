@@ -10,6 +10,7 @@
  */
 
 import { SessionManager } from './session-manager.js';
+import { deployment, toolEnabled, deployedSchema, checkDeploymentOptions } from './deployment.js';
 import {
   ACP_AGENT_SCHEMA,
   A2A_AGENT_SCHEMA,
@@ -331,11 +332,26 @@ const plugin = {
 
     // Every tool, as registered, for the embedded server's `/tool` route.
     const tools = new Map<string, ToolDefinition>();
+    const policy = deployment();
     const registerTool = (definition: ToolDefinition): void => {
+      if (policy && !toolEnabled(definition.name, policy)) return;
       const tool: ToolDefinition = {
         ...definition,
-        execute: async (toolCallId, params, signal, onUpdate) =>
-          normalizeToolResult(await definition.execute(toolCallId, params, signal, onUpdate)),
+        ...(policy && definition.name === 'session_start'
+          ? {
+              description: `Start a persistent session on ${policy.engines.join(', ')}. Omit engine for the deployment default. See engine_capabilities for supported operations.`,
+            }
+          : {}),
+        ...(policy && definition.name === 'codex_resume'
+          ? {
+              description: `Resume a saved Codex thread using a deployed transport. The default is ${policy.engines.includes('codex') ? 'codex' : 'codex-app'}. Desktop and app-server require a thread ID.`,
+            }
+          : {}),
+        ...(policy ? { parameters: deployedSchema(definition.name, definition.parameters, policy) } : {}),
+        execute: async (toolCallId, params, signal, onUpdate) => {
+          if (policy && definition.name !== 'codex_desktop_threads') checkDeploymentOptions(params);
+          return normalizeToolResult(await definition.execute(toolCallId, params, signal, onUpdate));
+        },
       };
       tools.set(definition.name, tool);
       api.registerTool(tool);

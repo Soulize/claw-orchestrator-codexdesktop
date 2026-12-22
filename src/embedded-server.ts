@@ -8,6 +8,7 @@
  */
 
 import * as http from 'node:http';
+import { deployment, engineEnabled, routeEnabled } from './deployment.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -611,6 +612,7 @@ export class EmbeddedServer {
         if (
           !process.env.VITEST &&
           !process.env.CLAWO_NO_DESKTOP_AUTORESTORE &&
+          engineEnabled('codex-desktop') &&
           typeof this.manager.restorePersistedDesktopSessions === 'function'
         ) {
           // Reattach saved native threads only; this never replays their tasks.
@@ -917,6 +919,11 @@ export class EmbeddedServer {
       // fields; on a POST the body's value wins over the query string's.
       const pick = (key: string): string | undefined =>
         (body[key] as string | undefined) ?? query.get(key) ?? undefined;
+
+      if (!routeEnabled(path)) {
+        json(403, { ok: false, error: 'Route disabled by this deployment' });
+        return;
+      }
 
       // Every body, before any route sees it. See rejectCustomEngineOverHttp.
       const customEngineRejection = rejectCustomEngineOverHttp(body);
@@ -1463,7 +1470,8 @@ export class EmbeddedServer {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-cache',
         });
-        res.end(html);
+        const policy = deployment();
+        res.end(policy ? html.replace('<body>', `<body data-deployment='${JSON.stringify(policy)}'>`) : html);
         return;
       }
 
@@ -1499,6 +1507,7 @@ export class EmbeddedServer {
           json(400, { ok: false, error: 'projectDir failed sanitization' });
           return;
         }
+        const defaults = engineEnabled('claude') ? { engine: 'claude' as const, model: 'opus' } : {};
         const session = await this.manager.councilStart(task, {
           projectDir: safeProjectDir,
           agents: [
@@ -1507,23 +1516,20 @@ export class EmbeddedServer {
               emoji: '🔵',
               persona:
                 'You are agent A, a careful planner. Lay out the approach and architecture before changing code.',
-              engine: 'claude',
-              model: 'opus',
+              ...defaults,
             },
             {
               name: 'agent-B',
               emoji: '🟠',
               persona: 'You are agent B, a pragmatic implementer. Make the change small, focused, and review-ready.',
-              engine: 'claude',
-              model: 'opus',
+              ...defaults,
             },
             {
               name: 'agent-C',
               emoji: '🟢',
               persona:
                 'You are agent C, a critical reviewer. Block consensus until the quality bar is met — be specific about what is missing.',
-              engine: 'claude',
-              model: 'opus',
+              ...defaults,
             },
           ],
           maxRounds: (body as { maxRounds?: number }).maxRounds ?? DEFAULT_MAX_ROUNDS,
@@ -1553,6 +1559,7 @@ export class EmbeddedServer {
       if (path === '/tool') {
         json(200, {
           ok: true,
+          deployment: deployment(),
           tools: [...this.tools].map(([name, t]) => ({ name, description: t.description })),
         });
         return;

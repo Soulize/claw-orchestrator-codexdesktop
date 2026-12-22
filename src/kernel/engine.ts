@@ -47,6 +47,7 @@
 
 import { appendRunOutcome, readRunLedger, spendFromTurns } from '../run-ledger.js';
 import { knownVersionOfEngine } from '../provenance.js';
+import { checkDeploymentOptions } from '../deployment.js';
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -1380,6 +1381,7 @@ export class RunKernel extends EventEmitter {
     }
     const permissionLimits = normalizePermissionLimits(opts.permissionLimits, 'StartOptions.permissionLimits');
     let spec = stampEngines(prepareSpec(normalizeSpecContracts(rawSpec, opts.contract)), configuredEngines());
+    checkDeploymentOptions(spec);
     validateSpec(spec);
     checkSpecDirs(spec, opts.cwd);
     if (spec.forum !== undefined) {
@@ -1522,6 +1524,7 @@ export class RunKernel extends EventEmitter {
     const record = loadRun(runId);
     if (!record) throw new Error(`Run '${runId}' not found`);
     record.spec = stampEngines(record.spec, LEGACY_ENGINES);
+    checkDeploymentOptions(record.spec);
     // A finished run stays finished by default: silently re-running a completed
     // workflow because someone polled `resume` would be a nasty surprise.
     // `restart` is for callers whose "resume" genuinely means "bring it back up"

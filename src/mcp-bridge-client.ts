@@ -8,6 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { readSseEvents, type ToolUpdate, type TurnStreamEvent } from './turn-stream.js';
+import { deployment, parseDeployment } from './deployment.js';
 
 export const DEFAULT_CLAW_API_URL = 'http://127.0.0.1:18796';
 
@@ -115,6 +116,15 @@ export async function discoverSharedClawServer(
     !payload.tools.every((tool) => object(tool) && typeof tool.name === 'string')
   ) {
     throw new Error(`The service at ${baseUrl} did not return Claw's /tool listing; refusing a competing manager`);
+  }
+  // The server decides implicit engines, restores sessions and starts child
+  // work. A local tool filter cannot enforce a narrower deployment on it.
+  const local = deployment();
+  const remote = payload.deployment === undefined ? undefined : parseDeployment(payload.deployment);
+  if (JSON.stringify(local) !== JSON.stringify(remote)) {
+    throw new Error(
+      'Claw deployment mismatch. Restart the shared server and MCP clients with the same deployment file.',
+    );
   }
   return { baseUrl, tools: payload.tools as SharedClawServer['tools'] };
 }

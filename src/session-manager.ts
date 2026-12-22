@@ -243,6 +243,14 @@ import { Messaging, type SessionHost as MessagingHost, type TurnInbox } from './
 import { compileSafeRegex, sanitizeCwd, validateImagePaths, validateName } from './validation.js';
 import { defaultEngine, modeDefaults, sessionDefaults } from './clawo-config.js';
 import {
+  checkDeploymentOptions,
+  deployedTargets,
+  engineEnabled,
+  featureEnabled,
+  requireEngine,
+  requireFeature,
+} from './deployment.js';
+import {
   loadJsonSchema,
   settleStructuredOutput,
   withSchemaInstruction,
@@ -1265,7 +1273,8 @@ function validateAutoloopRole(
   engine: EngineType | undefined,
   customEngine: CustomEngineConfig | undefined,
 ): EngineType {
-  const resolved = engine ?? 'claude';
+  const resolved = engine ?? (engineEnabled('claude') ? 'claude' : defaultEngine());
+  requireEngine(resolved);
   const label = role[0].toUpperCase() + role.slice(1);
   if (!ENGINE_TYPES.includes(resolved)) {
     throw new Error(`${label} engine '${String(resolved)}' is not supported`);
@@ -1852,7 +1861,7 @@ export class SessionManager {
     // The session forum of this manager, `fm-sessions-<pid>-<start>`: its id now, its files with the first message.
     this._messaging = new Messaging({ logger: this.logger });
     // This process delivers to the agents in terminals while it holds the forum's delivery lease.
-    this._messaging.startTtyDelivery();
+    if (featureEnabled('messaging')) this._messaging.startTtyDelivery();
     this._workspaceLocks = new WorkspaceLocks({ logger: this.logger });
     this.pluginConfig = {
       // CLAUDE_BIN is what PersistentClaudeSession already honours when it gets no
@@ -1887,6 +1896,7 @@ export class SessionManager {
    * circular initialisation concerns.
    */
   getUltraappManager(): UltraappManager {
+    requireFeature('ultraapp');
     if (!this._ultraappManager) {
       this._ultraappManager = new UltraappManager({
         store: new UltraappStore(defaultStoreRoot()),
@@ -1933,6 +1943,7 @@ export class SessionManager {
   // ─── Session Lifecycle ─────────────────────────────────────────────────
 
   async startSession(config: Partial<SessionConfig> & { name?: string }): Promise<SessionInfo> {
+    checkDeploymentOptions(config);
     const name = config.name || `session-${Date.now()}`;
     const compactAt = config.autoCompactPercent;
     if (compactAt !== undefined && !(Number.isFinite(compactAt) && compactAt >= 1 && compactAt <= 99)) {
@@ -2017,6 +2028,7 @@ export class SessionManager {
     // The defaults file (src/clawo-config.ts) decides what a caller leaves out:
     // the engine, then that engine's other fields.
     const engine: EngineType = config.engine || persisted?.engine || defaultEngine();
+    requireEngine(engine);
     const { fields: configured, generalModel } = sessionDefaults(engine);
     // A resume id belongs to the engine that issued it. A start under the same
     // name on another engine (an Autoloop role rebound to a new engine) begins a
@@ -2094,6 +2106,8 @@ export class SessionManager {
     // config (agy resume-id lookups, _persistSession's registry entry) see the
     // real engine even when it came from the persisted registry.
     fullConfig.engine = engine;
+    if (!featureEnabled('messaging')) fullConfig.messaging = false;
+    checkDeploymentOptions(fullConfig);
 
     // Subagent definitions, the defaults file's included, refused before anything spawns on an engine
     // that cannot pass them on: the session would run without them.
@@ -2145,6 +2159,7 @@ export class SessionManager {
     // Delegation: the session's agent reaches clawo by the channels its engine has
     // (`delegationChannels`): its own MCP server, `clawo delegate` from its shell, reply blocks.
     const delegation = normalizeDelegation(fullConfig.delegation);
+    if (delegation && !featureEnabled('modes')) delegation.modes = [];
     if (!delegation) delete fullConfig.delegation;
     else {
       // The agents it starts work in the session's directory, not in a worktree its engine makes for itself.
@@ -2193,6 +2208,7 @@ export class SessionManager {
               : undefined;
       if (clash) throw new Error(`swarm and ${clash} cannot be combined: the coordinator adds workers of its own`);
       fullConfig.swarm = swarm;
+      checkDeploymentOptions({ swarm });
       const charter = coordinatorCharter(swarm);
       if (!fullConfig.appendSystemPrompt?.includes(charter)) {
         fullConfig.appendSystemPrompt = [fullConfig.appendSystemPrompt, charter].filter(Boolean).join('\n\n');
@@ -2229,6 +2245,7 @@ export class SessionManager {
       }
       // An engine the session could never go on on is refused now, not found out at a limit.
       for (const target of normalizeFallbackEngines(fullConfig.fallbackEngines)) {
+        requireEngine(target.engine);
         const label = fallbackLabel(target);
         const mcp = fullConfig.mcpServers && mcpServersUnsupported(target.engine, fullConfig.mcpServers);
         if (mcp)
@@ -2440,6 +2457,7 @@ export class SessionManager {
         ? undefined
         : managed.config.mode);
     if (mode !== undefined) {
+      checkDeploymentOptions({ mode });
       const clash = modeClash(managed.config);
       if (clash) {
         return Promise.reject(
@@ -4515,10 +4533,11 @@ export class SessionManager {
               : undefined;
         // A run an agent wrote: what its members run as modes is that agent's, held to its session.
         const agentParent = this._agentRunParent(cfg.ownerRunId);
-        const allowedEngines =
+        const allowedEngines = deployedTargets(
           typeof cfg.delegation === 'object' && cfg.delegation.engines
             ? cfg.delegation.engines
-            : (heldTo ?? agentParent?.engines);
+            : (heldTo ?? agentParent?.engines),
+        );
         const pending = managed.session.pendingBackground?.() ?? 0;
         return {
           engine,
@@ -5807,6 +5826,7 @@ export class SessionManager {
     carried: { turns: number; omitted: number; chars: number };
     result?: SendResult;
   }> {
+    requireEngine(opts.engine);
     const source = this._getSession(name);
     const record = source.transcript;
     if (!record || record.entries.length === 0) {
@@ -6292,6 +6312,7 @@ export class SessionManager {
       permissionLimits?: PermissionLimits;
     } = {},
   ): Promise<RunRecord> {
+    requireFeature('modes');
     refuseInternalNodes(spec);
     const { fromSession, ...given } = opts;
     // A run for a session goes no further than the session may: every agent of it is held to the
@@ -6660,7 +6681,7 @@ export class SessionManager {
   }
 
   listPersistedSessions(): PersistedSession[] {
-    return Array.from(this.persistedSessions.values());
+    return Array.from(this.persistedSessions.values()).filter((s) => engineEnabled(s.engine ?? 'claude'));
   }
 
   getStatus(name: string): SessionInfo & { stats: ReturnType<ISession['getStats']>; engineTurns?: EngineTurn[] } {
@@ -7196,6 +7217,7 @@ export class SessionManager {
    * installed CLI; a session is read live.
    */
   async engineCapabilities(opts: { engine?: EngineType; name?: string } = {}): Promise<EngineCapabilities[]> {
+    if (opts.engine !== undefined) requireEngine(opts.engine);
     if (opts.name !== undefined) {
       const managed = this._getSession(opts.name);
       const engine = this._engineOf(managed);
@@ -7248,6 +7270,7 @@ export class SessionManager {
     unavailable: Array<{ engine: EngineType; reason: string }>;
   }> {
     if (engine !== undefined && !ENGINE_TYPES.includes(engine)) throw new Error(`unknown engine '${String(engine)}'`);
+    if (engine !== undefined) requireEngine(engine);
     // One engine named, and it has no reader: say so, rather than an empty answer.
     if (engine !== undefined && !quotaEngines().includes(engine)) {
       throw new Error(`quota is not supported on ${engine}: it has no quota reader`);
@@ -8985,6 +9008,8 @@ export class SessionManager {
     usage?: CodexUsage;
     events: unknown[];
   }> {
+    if (!opts.engine && !engineEnabled('codex')) opts = { ...opts, engine: 'codex-app' };
+    requireEngine(opts.engine ?? 'codex');
     if (opts.engine === 'codex-desktop' || opts.engine === 'codex-app') {
       if (!opts.sessionId)
         throw new Error('A native threadId is required; last=true is not safe for Desktop or app-server resume');
@@ -9049,6 +9074,7 @@ export class SessionManager {
     model?: string;
     timeout?: number;
   }): Promise<{ ok: true; stdout: string; stderr: string; threadId?: string; usage?: CodexUsage }> {
+    requireEngine('codex');
     // Mutex: at most one diff scope flag.
     const scopes = [opts.uncommitted, opts.base, opts.commit].filter((v) => v != null && v !== false);
     if (scopes.length > 1) {
@@ -9910,6 +9936,7 @@ export class SessionManager {
   }
 
   private _createSession(engine: EngineType, config: SessionConfig): ISession {
+    requireEngine(engine);
     // A `customEngine` given as a preset id is expanded here, once, so every
     // consumer downstream sees a config object rather than having to know both
     // shapes. An unknown id throws instead of falling through to the default
@@ -9968,6 +9995,7 @@ export class SessionManager {
     config: CouncilConfig,
     opts: { forum?: WorkflowSpec['forum'] } = {},
   ): Promise<CouncilSession> {
+    requireFeature('modes');
     const runId = `council-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
     const { agents, secrets } = splitAgentSecrets(config.agents);
     const record = await this.kernel.start(
@@ -10142,6 +10170,7 @@ export class SessionManager {
    * with fanoutStatus. Distinct from council — no rounds, votes, or worktrees.
    */
   async fanoutStart(config: FanoutConfig): Promise<FanoutSession> {
+    requireFeature('modes');
     if (!config.agents?.length) throw new Error('fanoutStart: at least one agent is required');
     const names = config.agents.map((a) => a.name);
     if (new Set(names).size !== names.length) {
@@ -10370,6 +10399,7 @@ export class SessionManager {
     task: string,
     opts?: { model?: string; cwd?: string; timeout?: number; forum?: boolean | ForumConfig },
   ): Promise<UltraplanResult> {
+    requireFeature('modes');
     const runId = `ultraplan-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
     const cwd = opts?.cwd || process.cwd();
     const forum = this._ultraForumConfig(opts?.forum);
@@ -10423,6 +10453,7 @@ export class SessionManager {
       forum?: boolean | ForumConfig;
     },
   ): Promise<UltrareviewResult> {
+    requireFeature('modes');
     // Every reviewer runs read-only (see below). A custom reviewer has no config
     // to start from, so it is turned away here instead of failing one reviewer
     // at a time. (grok was turned away too until its read-only mode moved onto
@@ -10585,7 +10616,9 @@ export class SessionManager {
     // Cross-engine review: round-robin the requested engines across reviewers
     // (default claude-only — unchanged behavior). Each reviewer's persona is
     // its prompt; per-agent failures are isolated by the fan-out runner.
-    const engines = opts?.engines?.length ? opts.engines : (['claude'] as EngineType[]);
+    const engines = opts?.engines?.length
+      ? opts.engines
+      : [engineEnabled('claude') ? ('claude' as const) : defaultEngine()];
     const agents: FanoutAgentSpec[] = reviewAngles.slice(0, agentCount).map((a, i) => ({
       name: a.name,
       engine: engines[i % engines.length],
@@ -11049,6 +11082,7 @@ export class SessionManager {
      */
     forum?: boolean | ForumConfig;
   }): Promise<{ runId: string; plannerSession: string; state: AutoloopState }> {
+    requireFeature('autoloop');
     // Malformed is refused before the run exists; the default is on.
     const forum = opts.forum === false ? undefined : normalizeForumConfig(opts.forum ?? true, 'autoloop forum');
     if (opts.contract !== undefined) {

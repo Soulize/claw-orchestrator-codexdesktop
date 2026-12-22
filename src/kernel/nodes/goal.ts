@@ -36,6 +36,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { SESSION_EVENT } from '../../constants.js';
+import { engineEnabled } from '../../deployment.js';
 import {
   READ_ONLY_CLAUDE_GOAL,
   goalCommandProblem,
@@ -220,7 +221,7 @@ export function goalJudges(
   const family = (e: string) => (e === 'codex-app' ? 'codex' : e);
   if (j === true) {
     const own = family(goalSessionEngine(spec.engine));
-    const others = DEFAULT_GOAL_JUDGE_ENGINES.filter((e) => e !== own);
+    const others = DEFAULT_GOAL_JUDGE_ENGINES.filter((e) => e !== own && engineEnabled(e));
     const pick = others.find((e) => !toolLimitsProblem(e, limits));
     if (!pick) throw new Error(toolLimitsProblem(others[0] ?? 'codex', limits) ?? 'no engine to judge on');
     return { targets: [judgeTarget(pick)], maxRounds: DEFAULT_GOAL_JUDGE_ROUNDS };

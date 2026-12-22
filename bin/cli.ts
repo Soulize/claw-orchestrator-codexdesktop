@@ -18,6 +18,7 @@ import {
 } from './session-flags.js';
 import { printSendResult, processOutput, streamSessionSend } from './session-send-output.js';
 import { Command } from 'commander';
+import { featureEnabled } from '../src/deployment.js';
 import type { GoalArgs } from '../src/kernel/templates/index.js';
 import { MODE_VERBS, modeVerbOf } from '../src/modes.js';
 import { createRequire } from 'node:module';
@@ -185,8 +186,6 @@ program
 
     // ultraapp runtime mode (host = default, docker = opt-in for isolation)
     const runtimeMode: 'host' | 'docker' = opts.ultraappRuntime === 'docker' ? 'docker' : 'host';
-    manager.setUltraappRuntimeMode(runtimeMode);
-    console.log(`[ultraapp] runtime mode: ${runtimeMode}`);
 
     // Boot the ultraapp reverse-proxy router on port 19000 (with fallbacks).
     // Best-effort — failure here doesn't block serve mode; ultraapp builds
@@ -199,12 +198,16 @@ program
       controlToken: () => controlToken(),
     });
     let routerStartedPort: number | null = null;
-    try {
-      routerStartedPort = await router.start();
-      manager.setUltraappRouter(router);
-      console.log(`[ultraapp] router on http://127.0.0.1:${routerStartedPort}/forge/<slug>/`);
-    } catch (err) {
-      console.warn(`[ultraapp] router failed to start: ${(err as Error).message} — deploys will be skipped`);
+    if (featureEnabled('ultraapp')) {
+      try {
+        manager.setUltraappRuntimeMode(runtimeMode);
+        console.log(`[ultraapp] runtime mode: ${runtimeMode}`);
+        routerStartedPort = await router.start();
+        manager.setUltraappRouter(router);
+        console.log(`[ultraapp] router on http://127.0.0.1:${routerStartedPort}/forge/<slug>/`);
+      } catch (err) {
+        console.warn(`[ultraapp] router failed to start: ${(err as Error).message} — deploys will be skipped`);
+      }
     }
 
     const server = new EmbeddedServer(manager, parseInt(opts.port), opts.host);

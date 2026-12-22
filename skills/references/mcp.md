@@ -18,6 +18,7 @@ This document covers:
   - [Goose](#goose)
   - [Any other MCP host](#any-other-mcp-host)
 - [Environment variables](#environment-variables)
+- [Deployment profiles](#deployment-profiles)
 - [Tool filtering](#tool-filtering)
 - [Tool annotations](#tool-annotations)
 - [Troubleshooting](#troubleshooting)
@@ -307,7 +308,8 @@ Hosts deliberately do not forward your full shell environment to MCP subprocesse
 | `OPENAI_API_KEY`             | Codex engine                                                               |
 | `GEMINI_API_KEY`             | Multi-model proxy (Gemini models)                                          |
 | `GATEWAY_URL`, `GATEWAY_KEY` | Routing through an OpenClaw / Anthropic-style gateway                      |
-| `CLAWO_MCP_TOOLS`            | Comma-separated tool names and toolsets; unlisted tools are not advertised |
+| `CLAWO_DEPLOYMENT`           | Path to the deployment JSON shared by the MCP and HTTP processes |
+| `CLAWO_MCP_TOOLS`            | Optional additional per-client filter over the deployed tools |
 | `CLAWO_API_URL` | Authenticated shared Claw server URL; default `http://127.0.0.1:18796`. An explicit unavailable endpoint fails rather than starting another manager. |
 | `CLAWO_AUTH_TOKEN`, `OPENCLAW_SERVER_TOKEN` | Shared control-server bearer token; otherwise read `~/.openclaw/server-token`. |
 | `CLAWO_MCP_STANDALONE` | `1` selects legacy isolated in-process mode, without HTTP discovery/binding. |
@@ -317,6 +319,45 @@ Hosts deliberately do not forward your full shell environment to MCP subprocesse
 The engines themselves (`claude`, `codex`, `agy`, `grok`, `opencode`, and any ACP agent you start with `engine: 'acp'`, such as `kimi` or `dsh`) must also be installed and authenticated on the host machine — the shared manager spawns them as subprocesses, it does not bundle them. The `codex-desktop` exception needs the running Windows Codex app and its login, with a dedicated executor reused or initialized. A one-time short-lived app-server may create only an empty read-only executor using the bundled Store binary where available; it never executes tasks/turns, and no separate CLI install is needed then.
 
 ---
+
+## Deployment profiles
+
+Use `~/.claw-orchestrator/deployment.json` for the local deployment. To run with a different
+file, set `CLAWO_DEPLOYMENT` to its absolute path on the server and in each MCP host. This is
+separate from `config.json`, where `engines` holds per-engine session defaults.
+
+```json
+{
+  "engines": ["claude", "codex-desktop", "agy"],
+  "features": {
+    "core": true,
+    "messaging": true,
+    "modes": true,
+    "autoloop": true,
+    "ultraapp": false
+  }
+}
+```
+
+This profile gives both MCP hosts 16 core tools, eight messaging tools, 23 mode tools,
+eight Autoloop tools, seven Claude tools and 14 native Desktop tools. Antigravity CLI uses
+`session_start` with `engine` set to `agy`. Keep the existing MCP host's command and arguments
+and remove its `CLAWO_MCP_TOOLS` setting to offer all 76.
+
+- `engines` is a nonempty array of unique engine IDs. Omitted feature switches default to true.
+  An absent default file keeps all 103 tools. An invalid file or a missing explicit path stops startup.
+- The configured default engine is used when enabled. Otherwise the first selected engine is the default.
+  Sessions, child runs, explicit handoffs, fallback targets, capability and quota queries use the selection.
+  A saved session on a disabled engine cannot be resumed on that engine.
+- The switches control the corresponding tool groups in the table below. Native engine tools follow
+  the engine list independently. `codex_review` uses `codex exec`, and `codex_resume` is available
+  with `codex` or `codex-app`. For Desktop alone, use `codex_desktop_import` or `session_start`.
+  Disabling modes also removes the session mode parameter. Disabling UltraApp turns off its HTTP
+  routes and Forge router. Commands available inside an engine still follow that engine's own settings.
+- Restart `clawo serve` if running, then reconnect the MCP hosts. The bridge checks the profile on
+  the authenticated `GET /tool` response before delegating to another process. A mismatch calls for
+  restarting those processes with matching profiles. Check `tools/list` and `engine_capabilities`
+  to see the active selection. Engine software and sign-in are managed on the host.
 
 ## Tool filtering
 
@@ -346,7 +387,7 @@ Unset or blank, the server serves every tool; a value of separators only (`,`) s
 
 For native Codex Desktop plus the core session controls, use `CLAWO_MCP_TOOLS="@core,@codex-desktop"`.
 `@codex-desktop` alone exposes only the 14 Desktop tools; it does not include `session_start` / `session_send`.
-Toolsets combine with individual tool names, and `@all` includes all 103 canonical tools. This is the Desktop
+Toolsets combine with individual tool names, and `@all` includes every deployed tool (103 by default). This is the Desktop
 fork's extra toolset, not a claim that upstream npm includes the Desktop engine.
 
 A reasonable minimum set for "let the model drive a single Claude Code session":

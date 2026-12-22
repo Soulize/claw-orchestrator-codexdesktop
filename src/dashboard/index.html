@@ -3990,11 +3990,32 @@
       });
 
       // ─── Boot ────────────────────────────────────────────────────
-      // Make the right "+ New" button visible for the default tab.
-      $('autoloopNew').hidden = state.tab !== 'autoloop';
-      $('councilNew').hidden = state.tab !== 'council';
-      $('forgeNew').hidden = state.tab !== 'forge';
-      refreshList();
+      const deployment = JSON.parse(document.body.dataset.deployment || 'null');
+      if (deployment) {
+        const { features, engines } = deployment;
+        const available = {
+          autoloop: features.autoloop,
+          council: features.modes,
+          workflow: features.modes,
+          forge: features.ultraapp,
+          desktop: features.core && engines.includes('codex-desktop'),
+        };
+        for (const tab of document.querySelectorAll('.tab')) {
+          if (!available[tab.dataset.tab]) tab.remove();
+        }
+      }
+      const firstTab = document.querySelector('.tab')?.dataset.tab;
+      if (!firstTab) {
+        $('sidebarTitle').textContent = 'No dashboard modules enabled';
+        $('autoloopNew').hidden = true;
+      } else if (firstTab !== state.tab) {
+        switchTab(firstTab);
+      } else {
+        $('autoloopNew').hidden = false;
+        $('councilNew').hidden = true;
+        $('forgeNew').hidden = true;
+        refreshList();
+      }
     </script>
   </body>
 </html>

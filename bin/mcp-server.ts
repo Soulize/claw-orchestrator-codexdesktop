@@ -18,6 +18,8 @@
  * after stopping the sessions it started.
  *
  * Environment variables read at startup:
+ *   CLAWO_DEPLOYMENT        optional deployment JSON path. Defaults to
+ *                            ~/.claw-orchestrator/deployment.json if present.
  *   CLAWO_MCP_TOOLS         comma-separated allowlist of tool names and
  *                            toolsets (@core, @modes, @messaging, @codex-app,
  *                            @codex-desktop, @claude-cli, @autoloop, @ultraapp,
@@ -125,8 +127,8 @@ const bridge = new ClawMcpBridgeClient({
   },
 });
 
-// Filter this stdio surface only. A manager owned here still exposes its full
-// authenticated HTTP tool registry to other clients.
+// Apply this client's filter after the deployment common to every transport.
+// The manager still exposes the whole deployed registry to authenticated clients.
 const selection = selectMcpTools(
   process.env.CLAWO_MCP_TOOLS,
   captured.map((t) => t.name),

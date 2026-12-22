@@ -117,6 +117,29 @@ the agents cannot edit. They can be used together.
 Requires Node 22+ and an installed/authenticated engine CLI (`claude`, `codex`, `agy`, `grok` or `opencode`),
 or the Windows Microsoft Store Codex app (a dedicated Desktop executor is reused or initialized on first use).
 
+### Select engines and features
+
+Save a deployment profile at `~/.claw-orchestrator/deployment.json` to use the same selection
+in every MCP host and in the shared Claw server. This example exposes **76 tools** for Claude Code,
+the running Windows Codex Desktop app and Antigravity CLI.
+
+```json
+{
+  "engines": ["claude", "codex-desktop", "agy"],
+  "features": {
+    "core": true,
+    "messaging": true,
+    "modes": true,
+    "autoloop": true,
+    "ultraapp": false
+  }
+}
+```
+
+Restart the shared server and reconnect the MCP hosts after editing the file. Without a profile the
+full catalog is available. To give a host the entire deployed catalog, omit `CLAWO_MCP_TOOLS` from
+its configuration. See [deployment profiles](./skills/references/mcp.md#deployment-profiles).
+
 ### Source build (this fork)
 
 ```powershell

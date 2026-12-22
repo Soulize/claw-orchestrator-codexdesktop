@@ -5,6 +5,10 @@ HTTP server. It lets you **launch and observe** Council sessions, Autoloop
 runs and Forge (Ultraapp) builds, browse durable workflow runs, and manage native Codex Desktop threads, from a
 browser — no CLI, no webchat, no plugin tool calls needed.
 
+With a [deployment profile](./mcp.md#deployment-profiles), the dashboard shows the available
+tabs. Council and Runs follow `modes`, Forge follows `ultraapp`, and the Desktop tab uses
+`core` and `codex-desktop`. Disabling UltraApp also skips the Forge listener on port 19000.
+
 URL: `http://127.0.0.1:18796/dash` (or `/dashboard`) locally, or whatever public
 hostname you front the embedded server with (the recommended setup uses a
 path-based reverse proxy, e.g. `https://<your-host>/dash`).

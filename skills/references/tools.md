@@ -1,6 +1,6 @@
 # Tools Reference
 
-All 103 tools are registered as OpenClaw plugin tools and exposed over MCP by `clawo-mcp` (see [mcp.md](./mcp.md)). The shared HTTP control server also exposes canonical tools through `/tool/<name>`; its convenience routes cover a subset.
+The default catalog has 103 tools. A [deployment profile](./mcp.md#deployment-profiles) selects the engines and tool groups for OpenClaw, `clawo-mcp` and the shared HTTP `/tool/<name>` route. Engine choices in the tool schemas reflect the deployment. The session manager checks engine selection again when starting a session.
 
 ## Codex Desktop (14)
 

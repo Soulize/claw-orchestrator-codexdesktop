@@ -17,6 +17,7 @@
 // Each engine's reader module, imported for the registration it makes. A module
 // that registers here imports `registerQuotaReader` from this file.
 import './agy-quota.js';
+import { engineEnabled, requireEngine } from './deployment.js';
 import './codex-quota.js';
 
 import type { EngineQuota, EngineType, ISession } from './types.js';
@@ -51,7 +52,7 @@ export function unregisterQuotaReader(engine: EngineType): void {
 
 /** The engines that have a reader, in registration order. */
 export function quotaEngines(): EngineType[] {
-  return [...registry().keys()];
+  return [...registry().keys()].filter(engineEnabled);
 }
 
 /**
@@ -62,6 +63,7 @@ export async function readEngineQuota(
   engine: EngineType,
   opts: QuotaReadOptions & { timeoutMs?: number } = {},
 ): Promise<EngineQuota | undefined> {
+  requireEngine(engine);
   const reader = registry().get(engine);
   if (!reader) throw new Error(`quota is not supported on ${engine}: it has no quota reader`);
   const { timeoutMs = QUOTA_READ_TIMEOUT_MS, ...readOpts } = opts;
