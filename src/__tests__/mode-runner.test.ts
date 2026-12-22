@@ -775,6 +775,16 @@ describe("the session's limits", () => {
     expect(limitsOf('agy', { sandboxMode: 'read-only' })).toMatchObject({ sandboxMode: 'read-only' });
   });
 
+  it('uses target Desktop defaults without importing writer grants and retains mandatory read-only limits', () => {
+    expect(childLimits(limitsOf('claude', { permissionMode: 'acceptEdits' }), 'codex-desktop')).toEqual({});
+    expect(childLimits(limitsOf('codex', { sandboxMode: 'danger-full-access' }), 'codex-desktop')).toEqual({});
+    expect(childLimits(limitsOf('agy', { sandboxMode: 'read-only' }), 'codex-desktop')).toMatchObject({
+      sandboxMode: 'read-only',
+    });
+    expect(childLimits(limitsOf('codex', { sandboxMode: 'workspace-write' }), 'codex-desktop')).toMatchObject({
+      sandboxMode: 'workspace-write',
+    });
+  });
   it('hold an agent on another engine as far, never further: bypass only for a session that bypasses', () => {
     const acceptEdits = limitsOf('claude', { permissionMode: 'acceptEdits' });
     const held = { permissionMode: 'acceptEdits', sandboxMode: 'workspace-write' };

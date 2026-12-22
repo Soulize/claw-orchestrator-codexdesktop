@@ -15,6 +15,7 @@ import {
 import {
   CodexDesktopRolloutTailer,
   DesktopReceiptStore,
+  delegationEcho,
   loadDesktopModelCatalog,
   listDesktopSkills,
   listDesktopPlugins,
@@ -22,6 +23,8 @@ import {
   matchDesktopProject,
   readNativeThreadGoal,
   type DesktopDeliveryReceipt as StoredReceipt,
+  type DesktopDelegation,
+  type DesktopTurnEvidence,
 } from './codex-desktop-state.js';
 import { CODEX_INIT_PROMPT } from './codex-commands.js';
 import { withPlanInstruction } from './capability-fallbacks.js';
@@ -126,6 +129,7 @@ export interface DesktopSessionTailer extends EventEmitter {
   stop(): unknown;
   poll(): unknown;
   snapshot(includeHistory?: boolean): unknown;
+  turnEvidence?(turnId: string): DesktopTurnEvidence | undefined;
 }
 
 type ThreadTurn = JsonRecord & { id: string };
@@ -214,6 +218,22 @@ function userPromptHash(turn: JsonRecord): string | undefined {
       : text(item.content));
   return content ? createHash('sha256').update(content).digest('hex') : undefined;
 }
+
+function matchesDelegation(receipt: DesktopDeliveryReceipt, echo: DesktopDelegation, executor?: string): boolean {
+  // Older receipts did not persist the tool or the executor. A create has no
+  // previous turn, native rollout or pre-send byte watermark.
+  const tool =
+    receipt.nativeTool ??
+    (receipt.previousTurnId || receipt.rolloutPath || receipt.rolloutOffset || receipt.preSendTurnIds.length
+      ? 'send_message_to_thread'
+      : 'create_thread');
+  return (
+    echo.tool === tool &&
+    echo.sourceThreadId === (receipt.sourceThreadId ?? executor) &&
+    echo.promptHash === receipt.promptHash
+  );
+}
+
 export class PersistentCodexDesktopSession extends EventEmitter implements ISession {
   readonly commandStyle = 'rpc' as const;
   readonly perSendModel = true;
@@ -292,13 +312,16 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
     return [...this.pending.values()].some((receipt) => ['submitted', 'running'].includes(receipt.status));
   }
   get desktopState(): JsonRecord {
+    const rollout = record(this.tailer?.snapshot());
     return {
       threadId: this.sessionId,
       projectId: this.project?.projectId,
       cwd: this.cwd,
       relay: this.relay.status(),
       native: this.native,
-      rollout: this.tailer?.snapshot(),
+      rollout,
+      permissionSource: 'desktop-default',
+      lastTurnPermissions: rollout.lastTurnPermissions,
       nativeGoal: this.nativeGoal,
       clawGoal: this.clawGoal,
       proposedGoal: this.proposedGoal,
@@ -316,7 +339,7 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
       paused: this.paused,
       taskOwnership: 'codex-desktop',
       accountingScope: 'parent-thread',
-      subagentTotals: record(this.tailer?.snapshot()).subAgentTotals,
+      subagentTotals: rollout.subAgentTotals,
       costAccounting:
         'Native-reported cost when supplied; otherwise registry estimate (unknown model uses the documented gpt-5.5 fallback)',
       cancellation: 'Desktop UI required; stopping an observer does not cancel the native task',
@@ -401,7 +424,7 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
 
   private validateConfiguration(): void {
     const unsupported: string[] = [];
-    if (this.options.permissionMode && this.options.permissionMode !== 'acceptEdits')
+    if (this.options.permissionMode && !['acceptEdits', 'default'].includes(this.options.permissionMode))
       unsupported.push('permissionMode');
     const keys = [
       'sandboxMode',
@@ -570,6 +593,8 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
     for (const value of [watermark.currentTurnId, watermark.lastTurnId]) if (text(value)) baseline.add(String(value));
     const receipt: DesktopDeliveryReceipt = {
       deliveryId: randomUUID(),
+      nativeTool: this.sessionId ? 'send_message_to_thread' : 'create_thread',
+      sourceThreadId: text(this.relay.status().executorThreadId),
       requestId: options.requestId,
       threadId: this.sessionId,
       status: 'prepared',
@@ -692,7 +717,12 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
     const deadline = Date.now() + Math.max(0, options.timeout ?? TURN_TIMEOUT_MS);
     try {
       while (!observer.signal.aborted && !this.stopped && Date.now() < deadline) {
-        const raw = await this.boundedRead(receipt.threadId, Math.min(10_000, deadline - Date.now()), observer.signal);
+        const raw = await this.boundedRead(
+          receipt.threadId,
+          Math.min(10_000, deadline - Date.now()),
+          observer.signal,
+          !receipt.turnId,
+        );
         if (raw) await this.observe(raw, options.callbacks, receipt.turnId);
         const current = this.pending.get(deliveryId) ?? receipt;
         if (current.outcome) return current.outcome;
@@ -738,9 +768,24 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
     }
   }
 
-  private async boundedRead(id: string, timeout: number, signal: AbortSignal): Promise<JsonRecord | undefined> {
+  private async boundedRead(
+    id: string,
+    timeout: number,
+    signal: AbortSignal,
+    needEcho: boolean,
+  ): Promise<JsonRecord | undefined> {
     try {
-      return await this.bounded(this.relay.readThread({ threadId: id, includeTurns: true }), timeout, signal);
+      // read_thread omits the delegated input by default. Request it only
+      // until the receipt has an exact native turn identity.
+      return await this.bounded(
+        this.relay.readThread({
+          threadId: id,
+          includeTurns: true,
+          ...(needEcho ? { includeOutputs: true, itemLimit: 100, maxOutputCharsPerItem: 20000 } : {}),
+        }),
+        timeout,
+        signal,
+      );
     } catch {
       return undefined;
     }
@@ -801,17 +846,19 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
 
   private async observe(raw: JsonRecord, callbacks?: StreamCallbacks, expectedTurnId?: string): Promise<void> {
     if (threadId(raw) && threadId(raw) !== this.sessionId) return;
-    this.native = raw;
     const candidates = turns(raw);
-    for (const receipt of this.pending.values()) {
-      if (receipt.threadId !== this.sessionId || receipt.turnId || receipt.outcome) continue;
-      const matches = candidates.filter(
-        (turn) =>
-          !receipt.preSendTurnIds.includes(turn.id) &&
-          !this.ownedTurns.has(turn.id) &&
-          userPromptHash(turn) === receipt.promptHash,
-      );
+    const pending = [...this.pending.values()].filter((r) => r.threadId === this.sessionId && !r.turnId && !r.outcome);
+    // Extra tool outputs requested for correlation do not belong in status snapshots.
+    this.native = pending.length && Array.isArray(raw.turns) ? { ...raw, turns: undefined } : raw;
+    const eligible = (r: DesktopDeliveryReceipt, turn: ThreadTurn) =>
+      !this.ownedTurns.has(turn.id) &&
+      r.previousTurnId !== turn.id &&
+      !r.preSendTurnIds.includes(turn.id) &&
+      this.matchesPrompt(turn, r);
+    for (const receipt of pending) {
+      const matches = candidates.filter((turn) => eligible(receipt, turn));
       if (matches.length !== 1) continue;
+      if (pending.some((other) => other !== receipt && !other.turnId && eligible(other, matches[0]))) continue;
       receipt.turnId = matches[0].id;
       receipt.status = 'submitted';
       receipt.error = undefined;
@@ -820,6 +867,23 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
       await this.saveReceipt(receipt);
     }
     for (const turn of candidates) await this.observeTurn(turn, callbacks, expectedTurnId);
+  }
+  private matchesPrompt(turn: ThreadTurn, receipt: DesktopDeliveryReceipt): boolean {
+    const items = Array.isArray(turn.items) ? turn.items.map(record) : [];
+    if (
+      text(turn.prompt) ||
+      text(turn.userMessage) ||
+      items.some((item) => item.type === 'userMessage' || item.type === 'user_message' || item.role === 'user')
+    ) {
+      return userPromptHash(turn) === receipt.promptHash;
+    }
+    const local = this.tailer?.turnEvidence?.(turn.id)?.delegation;
+    const echoes = items.map(delegationEcho).filter((e): e is DesktopDelegation => !!e);
+    if (local === null || echoes.length > 1) return false;
+    const echo = echoes[0] ?? local;
+    if (!echo) return false;
+    const source = receipt.sourceThreadId ?? text(this.relay.status().executorThreadId);
+    return matchesDelegation(receipt, echo, source) && (!local || matchesDelegation(receipt, local, source));
   }
   private async observeTurn(turn: ThreadTurn, callbacks?: StreamCallbacks, expectedTurnId?: string): Promise<void> {
     if (this.completed.has(turn.id) || !TERMINAL.has(String(turn.status).toLowerCase())) return;
@@ -856,6 +920,7 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
       result: output,
       session_id: this.sessionId,
       turnId: turn.id,
+      turnPermissions: this.tailer?.turnEvidence?.(turn.id)?.permissions,
       deliveryId,
       usage: { input_tokens: tokensIn, output_tokens: tokensOut, cached_input_tokens: cached },
       total_cost_usd: cost,
@@ -891,18 +956,23 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
     const id = text(event.turnId);
     const payload = record(event.payload);
     if (!id) return;
-    if (type === 'user_message') {
+    const echo = type === 'tool_result' ? delegationEcho(payload) : undefined;
+    if ((type === 'user_message' || echo) && !this.ownedTurns.has(id)) {
       // A native user echo after the durable byte watermark can identify the
       // exact turn even when create/send returned only a thread id.
-      const snapshot = record(this.tailer?.snapshot());
-      const echoed = text(payload.message) ?? text(payload.text);
-      if (echoed) {
-        const hash = createHash('sha256').update(echoed).digest('hex');
+      const snapshot = record(this.tailer?.snapshot(false));
+      const echoed = type === 'user_message' ? (text(payload.message) ?? text(payload.text)) : undefined;
+      if (echoed || echo) {
+        const hash = echoed ? createHash('sha256').update(echoed).digest('hex') : undefined;
         const candidates = [...this.pending.values()].filter(
           (receipt) =>
             receipt.threadId === this.sessionId &&
             !receipt.turnId &&
-            receipt.promptHash === hash &&
+            !receipt.outcome &&
+            (echo
+              ? matchesDelegation(receipt, echo, receipt.sourceThreadId ?? text(this.relay.status().executorThreadId))
+              : receipt.promptHash === hash) &&
+            receipt.previousTurnId !== id &&
             !receipt.preSendTurnIds.includes(id) &&
             number(snapshot.rolloutOffset) > (receipt.rolloutOffset ?? -1),
         );
@@ -917,6 +987,7 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
         }
       }
     }
+    if (echo) return;
     if (type === 'token_count') {
       const totals = record(record(this.tailer?.snapshot()).totals);
       const current = { input: number(totals.input), output: number(totals.output), cached: number(totals.cached) };

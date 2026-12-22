@@ -355,14 +355,21 @@ class NativeDesktopFixture {
           title: thread.title,
           hostId: 'local',
           status: { type: 'idle' },
-          turns: thread.turns,
+          turns: args.includeOutputs
+            ? thread.turns
+            : thread.turns.map((turn) => ({
+                ...turn,
+                items: (turn.items as JsonRecord[]).map((item) =>
+                  item.type === 'functionCallOutput' ? { ...item, output: undefined } : item,
+                ),
+              })),
         };
         break;
       }
       case 'create_thread': {
         const id = `created-desktop-thread-${++this.serial}`;
         this.threads.set(id, { cwd: this.cwd, title: 'Created Desktop work', turns: [] });
-        this.complete(id, String(args.prompt));
+        this.complete(id, String(args.prompt), String(params.threadId));
         result = { threadId: id }; // Native acknowledgment gives no turn id.
         break;
       }
@@ -385,7 +392,7 @@ class NativeDesktopFixture {
     return { success: true, structuredContent: result };
   }
 
-  private complete(id: string, prompt: string): void {
+  private complete(id: string, prompt: string, source?: string): void {
     const thread = this.threads.get(id);
     if (!thread) throw new Error(`Unknown test thread ${id}`);
     const number = thread.turns.length + 1;
@@ -394,7 +401,17 @@ class NativeDesktopFixture {
       id: `${id}-turn-${number}`,
       status: this.deferNext ? 'inProgress' : 'completed',
       items: [
-        { type: 'userMessage', content: [{ type: 'inputText', text: prompt }] },
+        source
+          ? {
+              type: 'functionCallOutput',
+              namespace: 'codex_app',
+              name: 'create_thread',
+              output: {
+                text: `<codex_delegation><source_thread_id>${source}</source_thread_id><input>${prompt}</input></codex_delegation>`,
+                truncated: false,
+              },
+            }
+          : { type: 'userMessage', content: [{ type: 'inputText', text: prompt }] },
         ...(this.deferNext ? [] : [{ type: 'agentMessage', text: output }]),
       ],
       usage: { inputTokens: 11, outputTokens: 7, cachedInputTokens: 2 },
@@ -556,6 +573,10 @@ describe('Codex Desktop manager and shared MCP integration', () => {
     expect(first.output).toContain('Desktop reply 1: first managed task');
     expect(first.error).toBeUndefined();
     expect(native.calls.filter((call) => call.tool === 'create_thread')).toHaveLength(1);
+    const create = native.calls.find((call) => call.tool === 'create_thread')!;
+    for (const key of ['sandbox', 'sandboxMode', 'sandboxPolicy', 'permissionMode', 'permissions', 'approvalPolicy'])
+      expect(create.args).not.toHaveProperty(key);
+    expect(native.calls.some((call) => call.tool === 'read_thread' && call.args.includeOutputs === true)).toBe(true);
     const threadId = manager.listSessions().find((session) => session.name === 'managed-desktop')!.claudeSessionId;
     expect(threadId).toBe('created-desktop-thread-1');
 

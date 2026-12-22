@@ -388,6 +388,15 @@ not an acceptable substitute. Set `desktopProjectless: true` / `--desktop-projec
 creation is intended. `resumeSessionId` attaches to the selected native thread; `forkSession` requests a native
 fork. Associations survive control-server restarts and are restored by the shared manager.
 
+**目标端权限** 由正在运行的 Codex Desktop 选择新线程的原生权限。Clawo 不把调用方的
+完全访问、跳过审批等设置传给 Desktop。委派创建的线程可能使用工作区写入和按需审批，
+即使交互窗口选择了完全访问。原生子代理使用派生时父轮次的权限。对目标有明确只读等
+约束时，如原生接口无法执行该约束，Clawo 会拒绝启动。
+
+**首轮回执** 如果创建时没有返回轮次 ID，Clawo 会核对原生委派的来源、工具名和输入摘要。
+等待超时后用原来的 `deliveryId` 再次调用 `codex_desktop_wait`，无需重新发送任务。
+通过 `codex_desktop_inspect` 可分别读取线程当前设置和最近一轮实际使用的权限。
+
 | Session option | CLI flag | Meaning |
 | --- | --- | --- |
 | `desktopProjectId` | `--desktop-project-id <id>` | Select a saved project with an exact `cwd` match. |

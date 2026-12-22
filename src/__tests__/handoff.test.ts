@@ -343,6 +343,22 @@ async function startWithHistory(): Promise<void> {
 }
 
 describe('handoffSession', () => {
+  it('leaves a Desktop handoff to the destination without copying a privileged caller', async () => {
+    await manager.startSession({
+      name: 'source',
+      cwd: FAKE_HOME,
+      engine: 'claude',
+      permissionMode: 'bypassPermissions',
+      dangerouslySkipPermissions: true,
+      sandboxMode: 'danger-full-access',
+    });
+    await manager.sendMessage('source', 'task');
+    await manager.handoffSession('source', { engine: 'codex-desktop' });
+    const target = configs.get('source-codex-desktop')!;
+    expect(target.permissionMode).toBe('default');
+    expect(target.sandboxMode).toBeUndefined();
+    expect(target.dangerouslySkipPermissions).not.toBe(true);
+  });
   it('starts the named ACP agent when the target engine is acp', async () => {
     await startWithHistory();
     const out = await manager.handoffSession('a', { engine: 'acp', acpAgent: 'kimi-code' });

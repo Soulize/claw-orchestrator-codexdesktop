@@ -37,6 +37,8 @@ class MemoryReceipts {
       deliveryStatus: value.deliveryStatus,
       state: value.state,
       promptHash: value.promptHash,
+      nativeTool: value.nativeTool,
+      sourceThreadId: value.sourceThreadId,
       preSendTurnIds: value.preSendTurnIds,
       previousTurnId: value.previousTurnId,
       rolloutPath: value.rolloutPath,
@@ -70,6 +72,23 @@ function turn(id: string, status: string, output = '', prompt?: string): JsonRec
     status,
     output,
     ...(prompt ? { items: [{ type: 'userMessage', content: [{ type: 'inputText', text: prompt }] }] } : {}),
+  };
+}
+function delegation(prompt: string, name = 'create_thread', source = 'executor-only') {
+  const encoded = prompt.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  return {
+    type: 'functionCallOutput',
+    namespace: 'codex_app',
+    name,
+    output: {
+      text:
+        '<codex_delegation>\n  <source_thread_id>' +
+        source +
+        '</source_thread_id>\n  <input>' +
+        encoded +
+        '</input>\n</codex_delegation>',
+      truncated: false,
+    },
   };
 }
 function fixture(config: Partial<DesktopSessionConfig> = {}, receipts = new MemoryReceipts()) {
@@ -220,6 +239,113 @@ describe('PersistentCodexDesktopSession', () => {
       state: 'completed',
       turnId: 'native-turn',
     });
+    f.session.stop();
+  });
+
+  it('correlates the delegated first turn, including escaped text, with no synthetic user message or resubmission', async () => {
+    const f = fixture({ permissionMode: 'default' });
+    await f.session.start();
+    const prompt = '第一行 <tag> &amp;\n第二行  ';
+    f.relay.createThread.mockResolvedValue({ threadId: 'thread-1' });
+    const sent = await f.session.submitAsync(prompt);
+    expect(sent.turnId).toBeUndefined();
+    f.relay.readThread.mockResolvedValue({
+      thread: { id: 'thread-1' },
+      turns: [
+        {
+          id: 'first',
+          status: 'completed',
+          items: [delegation(prompt), { type: 'agentMessage', text: 'completed once' }],
+        },
+      ],
+    });
+    const result = await f.session.waitForReply(sent.deliveryId, { timeout: 200 });
+    expect(f.relay.readThread).toHaveBeenCalledWith(
+      expect.objectContaining({ includeOutputs: true, threadId: 'thread-1' }),
+    );
+    expect(result).toMatchObject({ text: 'completed once', event: { turnId: 'first', subtype: 'success' } });
+    expect(f.receipts.get(sent.deliveryId)).toMatchObject({ state: 'completed', turnId: 'first' });
+    expect(f.relay.createThread).toHaveBeenCalledTimes(1);
+    expect(f.relay.sendMessageToThread).not.toHaveBeenCalled();
+    expect(JSON.stringify(f.receipts.list())).not.toContain('第一行');
+    expect(f.session.desktopState.permissionSource).toBe('desktop-default');
+    f.session.stop();
+  });
+
+  it('recovers pre-upgrade creation receipts from the exact delegated turn after restart', async () => {
+    const receipts = new MemoryReceipts();
+    receipts.put({
+      deliveryId: 'old-id',
+      threadId: 'thread-1',
+      createdAt: new Date().toISOString(),
+      state: 'submitted',
+      deliveryStatus: 'accepted',
+      rolloutOffset: 0,
+      preSendTurnIds: [],
+      promptHash: createHash('sha256').update('old task').digest('hex'),
+    });
+    const f = fixture({ resumeSessionId: 'thread-1' }, receipts);
+    f.relay.readThread.mockResolvedValue({
+      threadId: 'thread-1',
+      turns: [
+        { ...turn('original', 'completed', 'correct'), items: [delegation('old task')] },
+        turn('later', 'completed', 'unrelated', 'external'),
+      ],
+    });
+    await f.session.start();
+    expect(await f.session.waitForReply('old-id', { timeout: 200 })).toMatchObject({
+      text: 'correct',
+      event: { turnId: 'original' },
+    });
+    expect(f.relay.createThread).not.toHaveBeenCalled();
+    expect(f.relay.sendMessageToThread).not.toHaveBeenCalled();
+    f.session.stop();
+  });
+
+  it('excludes unrelated outputs, incomplete echoes, other senders and duplicate delegated matches', async () => {
+    const f = fixture();
+    f.relay.createThread.mockResolvedValue({ threadId: 'thread-1' });
+    await f.session.start();
+    const sent = await f.session.submitAsync('same');
+    const entry = delegation('same');
+    const bad = [
+      { ...entry, namespace: 'another' },
+      { ...entry, name: 'search' },
+      { ...entry, type: 'agentMessage' },
+      { ...entry, output: { ...entry.output, truncated: true } },
+      delegation('same', 'send_message_to_thread'),
+      delegation('same', 'create_thread', 'different'),
+      delegation('wrong'),
+      { ...entry, output: { text: entry.output.text + ' trailing' } },
+    ];
+    const turns = bad.map((item, i) => ({ ...turn('other-' + i, 'completed', 'wrong'), items: [item] }));
+    f.relay.readThread.mockResolvedValue({ threadId: 'thread-1', turns });
+    expect((await f.session.waitForReply(sent.deliveryId, { timeout: 10 })).event.subtype).toBe(
+      'observation-unavailable',
+    );
+    f.relay.readThread.mockResolvedValue({
+      threadId: 'thread-1',
+      turns: ['a', 'b'].map((id) => ({ ...turn(id, 'completed'), items: [entry] })),
+    });
+    expect((await f.session.waitForReply(sent.deliveryId, { timeout: 10 })).event.subtype).toBe(
+      'observation-unavailable',
+    );
+    expect(f.receipts.get(sent.deliveryId)?.turnId).toBeUndefined();
+    f.session.stop();
+  });
+
+  it('matches a live delegated follow-up only beyond the existing turn and byte watermarks', async () => {
+    const f = await imported();
+    f.relay.sendMessageToThread.mockResolvedValue({ threadId: 'thread-1' });
+    const sent = await f.session.submitAsync('follow up');
+    const echo = delegation('follow up', 'send_message_to_thread');
+    const raw = { ...echo, type: 'function_call_output', output: echo.output.text };
+    f.tailer.event('tool_result', 'old', raw);
+    expect(sent.turnId).toBeUndefined();
+    f.tailer.event('tool_result', 'new', raw);
+    f.tailer.event('task_complete', 'new', { last_agent_message: 'done' });
+    expect((await f.session.waitForReply(sent.deliveryId, { timeout: 200 })).text).toBe('done');
+    expect(f.receipts.get(sent.deliveryId)?.turnId).toBe('new');
     f.session.stop();
   });
 

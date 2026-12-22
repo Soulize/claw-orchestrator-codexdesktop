@@ -45,11 +45,11 @@ failures are reported rather than treated as success. See [setup and capability 
 | `codex_desktop_rename` | `target`, `title` | Rename a native thread; no model turn. |
 | `codex_desktop_open` | `target` | Navigate to/open a native thread in the app; changes visible UI selection, no model turn. |
 | `codex_desktop_submit` | `name`, `message`, `requestId?`, `model?`, `effort?`, `plan?`, `filePaths?`, `imagePaths?`, `timeout?` | Submit text and return a durable receipt without waiting. `requestId` gives durable idempotency; without it another call may create another task. `plan` is a prompt fallback, not enforced read-only. |
-| `codex_desktop_wait` | `deliveryId` or `name`, `timeout?` | Observe a receipt until settled or bounded wait ends; never resubmits or cancels native work. |
+| `codex_desktop_wait` | `deliveryId` or `name`, `timeout?` | Observe a receipt until settled or bounded wait ends. Matches native delegated inputs as well as ordinary user messages. Reports `event.turnPermissions` when recorded. Retry with the same delivery ID without resubmitting or cancelling work. |
 | `codex_desktop_respond` | `name`, `action: 'approve' \| 'reject' \| 'answer'`, `text?`, `openInDesktop?` | Inspect response capability and optionally open UI for a person. Native approval/user-input responses are **not** exposed; prompt text cannot approve. |
 | `codex_desktop_attachments` | `name`, `action: 'list' \| 'create' \| 'remove'`, `payload?: { attachment_type?, path?, url? }` | Native attachment records scoped to the managed thread, including supported worktree PR records; not native multimodal input. |
 | `codex_desktop_goal` | `name`, `action: 'set' \| 'get' \| 'confirm' \| 'update' \| 'pause' \| 'resume' \| 'clear'`, `objective?`, `tokenBudget?`, `requireConfirmation?` | Propose (`set`/`update`), explicitly confirm, and control a clawo-managed goal; the native Desktop goal stays read-only. |
-| `codex_desktop_inspect` | `target?`, `cwd?` | Inspect native thread/terminal, rollout usage/context, and locally configured Skills/plugins/MCP metadata with provenance; no turn or native goal mutation. |
+| `codex_desktop_inspect` | `target?`, `cwd?` | Inspect native thread, usage/context, and local Skills/plugins/MCP metadata. Compare `thread.currentPermissions` with `lastTurnPermissions` and each subagent's corresponding settings when available. No turn or native goal mutation. |
 
 ```javascript
 const receipt = await codex_desktop_submit({

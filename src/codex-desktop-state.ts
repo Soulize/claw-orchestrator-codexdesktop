@@ -96,6 +96,31 @@ export interface DesktopThreadRecord {
   updatedAt?: string | number;
   source?: string;
   parentThreadId?: string;
+  /** Latest mutable settings, distinct from the policy a turn actually ran with. */
+  currentPermissions?: DesktopPermissions;
+}
+
+export interface DesktopPermissions {
+  sandbox?: string;
+  approvalPolicy?: string;
+  profile?: string;
+  turnId?: string;
+}
+
+function desktopPermissions(row: Row, turnId?: string): DesktopPermissions | undefined {
+  let policy = row.sandbox_policy;
+  if (typeof policy === 'string') {
+    try {
+      policy = JSON.parse(policy);
+    } catch {
+      policy = undefined;
+    }
+  }
+  const sandbox = text(object(policy).type);
+  const approvalPolicy = text(row.approval_policy ?? row.approval_mode);
+  const profile = text(object(row.active_permission_profile).id);
+  if (!sandbox && !approvalPolicy && !profile) return;
+  return { sandbox, approvalPolicy, profile, turnId };
 }
 export interface NativeDesktopThreadGoal {
   threadId: string;
@@ -183,6 +208,7 @@ function threadRecord(r: Row): DesktopThreadRecord | undefined {
     updatedAt: field(r, 'updated_at', 'updatedAt') as string | number | undefined,
     source: text(r.source),
     parentThreadId: text(field(r, 'parent_thread_id', 'parentThreadId')),
+    currentPermissions: desktopPermissions(r),
   };
 }
 export function readDesktopThreadsFromDb(codexHome = desktopCodexHome()): DesktopThreadRecord[] {
@@ -208,6 +234,28 @@ export function readDesktopThreadRecord(
     if (!key) return undefined;
     return threadRecord(object(db.prepare(`SELECT * FROM "threads" WHERE "${key}" = ? LIMIT 1`).all(threadId)[0]));
   });
+}
+/** A thread can change settings after a turn or a spawn. Only turn_context
+ * describes the policy in force when that turn began. Do not infer it from
+ * mutable defaults, or from the parent context copied into a child history. */
+export function readLastTurnPermissions(thread: DesktopThreadRecord | undefined): DesktopPermissions | undefined {
+  if (!thread?.rolloutPath) return;
+  const page = readFileSlice(thread.rolloutPath, { tail: 512 * 1024 });
+  const lines = page.text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"turn_context"') && !lines[i].includes('"task_started"')) continue;
+    try {
+      const row = object(JSON.parse(lines[i]));
+      const payload = object(row.payload);
+      if (row.type === 'event_msg' && payload.type === 'task_started') return;
+      if (row.type !== 'turn_context') continue;
+      const id = text(field(payload, 'turn_id', 'turnId'));
+      if (!id || (thread.parentThreadId && id === payload.root_turn_id)) return;
+      return desktopPermissions(payload, id);
+    } catch {
+      // The first or last record can be partial.
+    }
+  }
 }
 export function readNativeThreadGoal(
   threadId: string,
@@ -304,6 +352,45 @@ export interface DesktopRolloutEvent {
   payload: Record<string, unknown>;
   historical?: boolean;
 }
+
+export interface DesktopDelegation {
+  tool: 'create_thread' | 'send_message_to_thread';
+  sourceThreadId: string;
+  promptHash: string;
+}
+
+/** A Desktop delegation is a native tool output, never an XML block in arbitrary message text. */
+export function delegationEcho(item: Row): DesktopDelegation | undefined {
+  if (
+    (item.type !== 'functionCallOutput' && item.type !== 'function_call_output') ||
+    item.namespace !== 'codex_app' ||
+    (item.name !== 'create_thread' && item.name !== 'send_message_to_thread') ||
+    item.truncated
+  )
+    return;
+  const output = object(item.output);
+  if (output.truncated) return;
+  const body = text(item.output) ?? text(output.text);
+  if (!body) return;
+  const envelope =
+    /^<codex_delegation>\s*<source_thread_id>([^<]+)<\/source_thread_id>\s*(?:<source_orbit_id>[^<]*<\/source_orbit_id>\s*)?<input>([^<]*)<\/input>\s*<\/codex_delegation>$/.exec(
+      body.trim(),
+    );
+  if (!envelope || !envelope[1].trim()) return;
+  // Decode exactly one level of the native text encoding, preserving prompt whitespace.
+  const prompt = envelope[2].replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  return {
+    tool: item.name,
+    sourceThreadId: envelope[1].trim(),
+    promptHash: createHash('sha256').update(prompt).digest('hex'),
+  };
+}
+
+export interface DesktopTurnEvidence {
+  permissions?: DesktopPermissions;
+  delegation?: DesktopDelegation | null;
+}
+
 export interface DesktopRolloutSnapshot {
   threadId: string;
   rolloutPath?: string;
@@ -314,6 +401,7 @@ export interface DesktopRolloutSnapshot {
   contextWindow?: number;
   currentTurnId?: string;
   lastTurnId?: string;
+  lastTurnPermissions?: DesktopPermissions;
   lastMessage?: string;
   totals: CodexTokenTotals;
   subAgentTotals: CodexTokenTotals;
@@ -330,6 +418,7 @@ export interface CodexDesktopRolloutTailerOptions {
 }
 /** A byte-offset tail, with decoder state retained across torn lines and UTF-8 writes. */
 export class CodexDesktopRolloutTailer extends EventEmitter {
+  private readonly evidence = new Map<string, DesktopTurnEvidence>();
   private readonly home: string;
   private decoder = new StringDecoder('utf8');
   private pending = '';
@@ -403,6 +492,9 @@ export class CodexDesktopRolloutTailer extends EventEmitter {
       const changed = identity !== this.identity || stat.size < this.state.rolloutOffset || rewritten;
       this.prefix = prefix;
       if (changed) {
+        this.evidence.clear();
+        this.state.lastTurnPermissions = undefined;
+        this.state.currentTurnId = undefined;
         this.identity = identity;
         this.state.rolloutPath = file;
         this.state.rolloutOffset = 0;
@@ -445,6 +537,10 @@ export class CodexDesktopRolloutTailer extends EventEmitter {
   snapshot(includeHistory = true): DesktopRolloutSnapshot {
     return structuredClone(includeHistory ? this.state : { ...this.state, history: [] });
   }
+  /** Full local echoes survive read_thread's item clipping and a late observer attach. */
+  turnEvidence(turnId: string): DesktopTurnEvidence | undefined {
+    return structuredClone(this.evidence.get(turnId));
+  }
   private publish(type: string, time: string, payload: Row, historical: boolean, turnId?: string): void {
     const event: DesktopRolloutEvent = {
       type,
@@ -481,6 +577,13 @@ export class CodexDesktopRolloutTailer extends EventEmitter {
       this.state.model = text(payload.model) ?? this.state.model;
       this.state.effort = text(field(payload, 'effort', 'reasoning_effort')) ?? this.state.effort;
       this.state.currentTurnId = text(field(payload, 'turn_id', 'turnId')) ?? this.state.currentTurnId;
+      const id = this.state.currentTurnId;
+      if (id) {
+        const permissions = desktopPermissions(payload, id);
+        this.state.lastTurnPermissions = permissions;
+        this.evidence.set(id, { ...this.evidence.get(id), permissions });
+        if (this.evidence.size > 128) this.evidence.delete(this.evidence.keys().next().value!);
+      }
       return;
     }
     if (entry.type === 'event_msg') {
@@ -539,6 +642,11 @@ export class CodexDesktopRolloutTailer extends EventEmitter {
     }
     if (entry.type !== 'response_item') return;
     const type = text(payload.type) ?? '';
+    if (type === 'function_call_output' && this.state.currentTurnId) {
+      const entry = this.evidence.get(this.state.currentTurnId);
+      const echo = delegationEcho(payload);
+      if (entry && echo) entry.delegation = entry.delegation === undefined ? echo : null;
+    }
     if (['function_call', 'custom_tool_call', 'local_shell_call', 'web_search_call'].includes(type))
       this.publish('tool_call', time, payload, historical);
     else if (['function_call_output', 'custom_tool_call_output'].includes(type))
@@ -997,6 +1105,8 @@ export function formatDesktopFileReferencePrompt(
 }
 
 export interface DesktopDeliveryReceipt {
+  nativeTool?: DesktopDelegation['tool'];
+  sourceThreadId?: string;
   deliveryId: string;
   requestId?: string;
   threadId?: string;
@@ -1020,6 +1130,8 @@ export interface DesktopDeliveryReceipt {
 /** Backwards-compatible short name for session-layer receipt specializations. */
 export type DesktopReceipt = DesktopDeliveryReceipt;
 const RECEIPT_FIELDS = [
+  'nativeTool',
+  'sourceThreadId',
   'deliveryId',
   'requestId',
   'threadId',

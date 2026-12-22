@@ -16,6 +16,7 @@ import {
   matchDesktopProject,
   parseDesktopModelsFromTools,
   readDesktopThreadRecord,
+  readLastTurnPermissions,
   readDesktopThreadsFromDb,
   readNativeThreadGoal,
   readSubAgentSpawnEdges,
@@ -176,6 +177,58 @@ describe('Desktop SQLite metadata (fixture databases only)', () => {
 });
 
 describe('Desktop rollout tail (fixture files only)', () => {
+  it('indexes full delegation evidence and separates the actual turn permissions from later settings', () => {
+    const home = fixture();
+    const prompt = 'x'.repeat(21000);
+    const rollout = file(
+      home,
+      'rollout.jsonl',
+      line('turn_context', {
+        turn_id: 'first',
+        sandbox_policy: { type: 'workspace-write' },
+        approval_policy: 'on-request',
+        active_permission_profile: { id: ':workspace' },
+      }) +
+        line('response_item', {
+          type: 'function_call_output',
+          namespace: 'codex_app',
+          name: 'create_thread',
+          output:
+            '<codex_delegation><source_thread_id>source</source_thread_id><input>' +
+            prompt +
+            '</input></codex_delegation>',
+        }) +
+        line('event_msg', { type: 'task_complete', turn_id: 'first' }),
+    );
+    const tail = new CodexDesktopRolloutTailer('thread-1', { codexHome: home, file: rollout, watch: false });
+    tail.poll();
+    const first = tail.turnEvidence('first')!;
+    expect(first.delegation).toMatchObject({
+      tool: 'create_thread',
+      sourceThreadId: 'source',
+      promptHash: expect.any(String),
+    });
+    expect(JSON.stringify(first)).not.toContain(prompt);
+    expect(first.permissions).toEqual({
+      turnId: 'first',
+      sandbox: 'workspace-write',
+      approvalPolicy: 'on-request',
+      profile: ':workspace',
+    });
+    appendFileSync(
+      rollout,
+      line('turn_context', {
+        turn_id: 'next',
+        sandbox_policy: { type: 'danger-full-access' },
+        approval_policy: 'never',
+      }),
+    );
+    tail.poll();
+    expect(tail.turnEvidence('first')).toEqual(first);
+    const latest = readLastTurnPermissions({ id: 'thread-1', cwd: home, title: 'fixture', rolloutPath: rollout });
+    expect(latest).toMatchObject({ turnId: 'next', sandbox: 'danger-full-access', approvalPolicy: 'never' });
+    expect(tail.snapshot().lastTurnPermissions).toEqual(latest);
+  });
   it('seeds history without unsolicited completion and handles split UTF-8 plus torn JSON lines', () => {
     const home = fixture();
     const rollout = file(
