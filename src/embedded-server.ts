@@ -8,7 +8,7 @@
  */
 
 import * as http from 'node:http';
-import { deployment, engineEnabled, routeEnabled } from './deployment.js';
+import { deployment, DeploymentDeniedError, engineEnabled, routeEnabled } from './deployment.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -59,6 +59,7 @@ import {
 const SERVER_CLOSE_GRACE_MS = 5000;
 
 function autoloopErrorStatus(error: unknown): number {
+  if (error instanceof DeploymentDeniedError) return 403;
   const message = error instanceof Error ? error.message : String(error);
   if (/^Autoloop run '.+' not found in registry$/.test(message)) return 404;
   if (/^Autoloop with id '.+' (?:already exists|is being deleted|is still starting)$/.test(message)) return 409;
@@ -921,7 +922,7 @@ export class EmbeddedServer {
         (body[key] as string | undefined) ?? query.get(key) ?? undefined;
 
       if (!routeEnabled(path)) {
-        json(403, { ok: false, error: 'Route disabled by this deployment' });
+        json(403, { ok: false, code: 'DEPLOYMENT_DENIED', error: 'Route disabled by this deployment' });
         return;
       }
 
@@ -2406,6 +2407,9 @@ export class EmbeddedServer {
       // A route that already answered, or opened a stream, cannot get a 500 too.
       if (res.headersSent) {
         res.destroy();
+      } else if (err instanceof DeploymentDeniedError) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, code: 'DEPLOYMENT_DENIED', error: message }));
       } else if (path.startsWith('/v1/')) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { message, type: 'server_error', code: null } }));

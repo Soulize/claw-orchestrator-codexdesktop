@@ -8,6 +8,8 @@ import * as http from 'node:http';
 import * as net from 'node:net';
 import { EmbeddedServer, type HttpTool } from '../embedded-server.js';
 import { toolsFor } from '../index.js';
+import { DeploymentDeniedError } from '../deployment.js';
+import { ClawMcpBridgeClient } from '../mcp-bridge-client.js';
 import type { SessionManager } from '../session-manager.js';
 
 function freePort(): Promise<number> {
@@ -90,6 +92,38 @@ describe('the /tool route', () => {
       ok: true,
       result: { ok: false, error: 'not today' },
     });
+  });
+
+  it('preserves a deployment refusal across HTTP and MCP without reporting a bad token', async () => {
+    const reason = "Engine 'grok' is disabled by this deployment";
+    server.setTools(
+      new Map([
+        [
+          'session_start',
+          {
+            execute: async () => {
+              throw new DeploymentDeniedError(reason);
+            },
+          },
+        ],
+      ]),
+    );
+    const denied = await call(port, '/tool/session_start', 'POST', { engine: 'grok' });
+    expect(denied.status).toBe(403);
+    expect(denied.body).toMatchObject({ code: 'DEPLOYMENT_DENIED', error: reason });
+    const bridge = new ClawMcpBridgeClient({
+      env: {},
+      baseUrl: `http://127.0.0.1:${port}`,
+      readToken: () => undefined,
+      createLocal: async () => {
+        throw new Error('unexpected fallback');
+      },
+    });
+    try {
+      await expect(bridge.execute('session_start', { engine: 'grok' })).rejects.toThrow(reason);
+    } finally {
+      await bridge.stop();
+    }
   });
 
   it('refuses an unknown tool, a GET that would run one, and an inline custom engine', async () => {

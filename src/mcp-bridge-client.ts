@@ -8,7 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { readSseEvents, type ToolUpdate, type TurnStreamEvent } from './turn-stream.js';
-import { deployment, parseDeployment } from './deployment.js';
+import { deployment, DeploymentDeniedError, parseDeployment } from './deployment.js';
 
 export const DEFAULT_CLAW_API_URL = 'http://127.0.0.1:18796';
 
@@ -219,6 +219,12 @@ export class ClawMcpBridgeClient {
         redirect: 'error',
       },
     );
+    if (response.status === 403) {
+      const denial: unknown = await response.json().catch(() => null);
+      if (object(denial) && denial.code === 'DEPLOYMENT_DENIED' && typeof denial.error === 'string') {
+        throw new DeploymentDeniedError(denial.error);
+      }
+    }
     if (!response.ok) throw httpFailure(response.status);
     if (streaming) return this.readSend(response, args, options.onUpdate!);
     const payload: unknown = await response.json();

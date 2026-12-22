@@ -18,6 +18,8 @@ export interface Deployment {
   readonly features: Readonly<Record<Feature, boolean>>;
 }
 
+export class DeploymentDeniedError extends Error {}
+
 function object(value: unknown): value is Fields {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -75,7 +77,7 @@ export function engineEnabled(engine: EngineType): boolean {
 }
 
 export function requireEngine(engine: EngineType): void {
-  if (!engineEnabled(engine)) throw new Error(`Engine '${engine}' is disabled by this deployment`);
+  if (!engineEnabled(engine)) throw new DeploymentDeniedError(`Engine '${engine}' is disabled by this deployment`);
 }
 
 export function featureEnabled(feature: Feature): boolean {
@@ -83,7 +85,7 @@ export function featureEnabled(feature: Feature): boolean {
 }
 
 export function requireFeature(feature: Feature): void {
-  if (!featureEnabled(feature)) throw new Error(`Feature '${feature}' is disabled by this deployment`);
+  if (!featureEnabled(feature)) throw new DeploymentDeniedError(`Feature '${feature}' is disabled by this deployment`);
 }
 
 /** Preserve narrower engine:model and engine:preset lists from the parent session. */
