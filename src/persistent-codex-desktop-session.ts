@@ -125,7 +125,7 @@ export interface DesktopSessionTailer extends EventEmitter {
   start(): unknown;
   stop(): unknown;
   poll(): unknown;
-  snapshot(): unknown;
+  snapshot(includeHistory?: boolean): unknown;
 }
 
 type ThreadTurn = JsonRecord & { id: string };
@@ -1183,7 +1183,7 @@ export class PersistentCodexDesktopSession extends EventEmitter implements ISess
     };
   }
   getStats(): SessionStats & { sessionId?: string; uptime: number } {
-    const snapshot = record(this.tailer?.snapshot());
+    const snapshot = record(this.tailer?.snapshot(false));
     const window = number(snapshot.contextWindow) || getContextWindow(this.options.model ?? 'gpt-5.5');
     const nativePercent = threadRecord(this.native).contextPercent ?? snapshot.contextPercent;
     return {

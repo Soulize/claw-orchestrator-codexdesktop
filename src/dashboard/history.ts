@@ -119,6 +119,20 @@ function select(file: string, query: string): Row[] {
   }
 }
 const safeId = /^[a-z0-9][a-z0-9_-]{0,128}$/i;
+/** Bounded workers keep the next file moving when one directory or transcript is slow. */
+export async function parallelMap<T, R>(input: T[], fn: (value: T) => Promise<R>, limit = 12): Promise<R[]> {
+  let next = 0;
+  const out = new Array<R>(input.length);
+  await Promise.all(
+    Array.from({ length: Math.min(limit, input.length) }, async () => {
+      while (next < input.length) {
+        const i = next++;
+        out[i] = await fn(input[i]);
+      }
+    }),
+  );
+  return out;
+}
 async function list(dir: string, dirs = false) {
   try {
     return (await fs.readdir(dir, { withFileTypes: true }))
@@ -156,7 +170,7 @@ export async function openHistoryFile(file: string, root: string) {
 }
 
 /** Read whole records backwards. An unbounded JSONL file never enters memory. */
-async function windowAt(file: string, root: string, end?: number, bytes = 1024 * 1024) {
+async function windowAt(file: string, root: string, end?: number, bytes = 1024 * 1024, match?: string) {
   const handle = await openHistoryFile(file, root);
   try {
     const stat = await handle.stat();
@@ -168,7 +182,12 @@ async function windowAt(file: string, root: string, end?: number, bytes = 1024 *
     const data = buf.subarray(0, bytesRead);
     const cut = pos ? data.indexOf(10) + 1 : 0;
     const start = pos + cut;
-    const entries = data.subarray(cut).toString('utf8').split('\n').filter(Boolean).map(json);
+    const entries = data
+      .subarray(cut)
+      .toString('utf8')
+      .split('\n')
+      .filter((line) => line && (!match || line.includes(match)))
+      .map(json);
     return { entries, stat, next: pos ? String(start < stop ? start : pos) : undefined };
   } finally {
     await handle.close();
@@ -447,46 +466,44 @@ export class HistoryIndex {
     const root = path.join(base, 'projects');
     const sessions = path.join(base, 'sessions');
     const active = new Map<string, Row>();
-    for (const f of (await list(sessions)).filter((f) => f.endsWith('.json')).slice(0, 250)) {
+    await parallelMap((await list(sessions)).filter((f) => f.endsWith('.json')).slice(0, 250), async (f) => {
       try {
         const row = json(await fs.readFile(path.join(sessions, f), 'utf8'));
         const pid = num(row.pid);
-        if (!pid || pid < 1) continue;
+        if (!pid || pid < 1) return;
         process.kill(pid, 0);
         if (safeId.test(str(row.sessionId))) active.set(str(row.sessionId), row);
       } catch {
         /* stale session marker */
       }
-    }
+    });
     const files: { file: string; id: string; parent?: string }[] = [];
-    for (const dir of (await list(root, true)).slice(0, 500)) {
+    const projects = await parallelMap((await list(root, true)).slice(0, 500), async (dir) => {
       const project = path.join(root, dir);
-      for (const file of (await list(project)).filter((x) => x.endsWith('.jsonl'))) {
-        const id = file.slice(0, -6);
-        if (!safeId.test(id)) continue;
-        files.push({ file: path.join(project, file), id });
-        const children = path.join(project, id, 'subagents');
-        for (const name of (await list(children)).filter((f) => /^agent-[a-z0-9_-]+\.jsonl$/i.test(f)))
-          files.push({ file: path.join(children, name), id: id + '/' + name.slice(0, -6), parent: 'claude:' + id });
-      }
-    }
+      return (await list(project))
+        .filter((x) => x.endsWith('.jsonl') && safeId.test(x.slice(0, -6)))
+        .map((file) => ({ file: path.join(project, file), id: file.slice(0, -6) }));
+    });
+    files.push(...projects.flat().slice(0, 1500));
+    const agents = await parallelMap(files, async ({ id, file }) => {
+      const children = path.join(path.dirname(file), id, 'subagents');
+      return (await list(children))
+        .filter((f) => /^agent-[a-z0-9_-]+\.jsonl$/i.test(f))
+        .map((name) => ({ file: path.join(children, name), id: id + '/' + name.slice(0, -6), parent: 'claude:' + id }));
+    });
+    files.push(...agents.flat().slice(0, 1500 - files.length));
     const items: LocalItem[] = [];
-    files.sort((a, b) => Number(!!a.parent) - Number(!!b.parent));
-    for (let i = 0; i < Math.min(files.length, 1500); i += 12) {
-      await Promise.all(
-        files.slice(i, i + 12).map(async (f) => {
-          const found = await this.scan(f.file, root, 'claude', f.id, f.parent);
-          if (!found) return;
-          const live = active.get(f.id);
-          if (live) {
-            found.entry.state = live.waitingFor ? 'waiting' : state(live.status);
-            found.entry.name = title(live.name) || found.entry.name;
-            active.delete(f.id);
-          }
-          items.push(found);
-        }),
-      );
-    }
+    await parallelMap(files, async (f) => {
+      const found = await this.scan(f.file, root, 'claude', f.id, f.parent);
+      if (!found) return;
+      const live = active.get(f.id);
+      if (live) {
+        found.entry.state = live.waitingFor ? 'waiting' : state(live.status);
+        found.entry.name = title(live.name) || found.entry.name;
+        active.delete(f.id);
+      }
+      items.push(found);
+    });
     for (const [id, v] of active)
       items.push({
         entry: {
@@ -514,8 +531,8 @@ export class HistoryIndex {
     const summaries = new Map(db.map((r) => [str(r.conversation_id), r]));
     const ids = new Set([...summaries.keys(), ...(await list(root, true)).slice(0, 500)]);
     const items: LocalItem[] = [];
-    for (const id of ids) {
-      if (!safeId.test(id)) continue;
+    await parallelMap([...ids], async (id) => {
+      if (!safeId.test(id)) return;
       const r = summaries.get(id);
       let cwd = '';
       try {
@@ -552,7 +569,7 @@ export class HistoryIndex {
       }
       if (item) items.push(item);
       else if (r) items.push({ entry: meta, preview: clean(r.preview) });
-    }
+    });
     const byId = new Map(items.map((i) => [i.entry.nativeId, i]));
     for (const item of items)
       for (const child of item.children ?? []) {
@@ -563,6 +580,12 @@ export class HistoryIndex {
         }
       }
     return items;
+  }
+
+  async codexMetrics(item: LocalItem): Promise<Partial<Entry> | undefined> {
+    if (!item.path || !item.root) return;
+    const page = await windowAt(item.path, item.root, undefined, 1024 * 1024, '"token_count"');
+    return this.usageMetrics(page.entries);
   }
 
   async detail(item: LocalItem, cursor?: string): Promise<Detail> {
@@ -584,22 +607,24 @@ export class HistoryIndex {
       if (cached?.stamp === stamp) cached.usage = usage;
       Object.assign(metrics, usage);
     }
-    if (item.entry.engine === 'codex-desktop') {
-      const last = [...page.entries]
-        .reverse()
-        .find((row) => obj(row.payload).type === 'token_count' && obj(row.payload).info);
-      const info = obj(obj(last?.payload).info);
-      const total = obj(info.total_token_usage);
-      if (num(total.total_tokens)) {
-        metrics.tokens = num(total.total_tokens);
-        metrics.input = num(total.input_tokens);
-        metrics.output = num(total.output_tokens);
-        metrics.cached = num(total.cached_input_tokens);
-        const window = num(info.model_context_window),
-          used = num(obj(info.last_token_usage).total_tokens);
-        if (window && used) metrics.context = Math.min(100, Math.round((100 * used) / window));
-      }
-    }
+    if (item.entry.engine === 'codex-desktop') Object.assign(metrics, this.usageMetrics(page.entries));
     return { items, next: page.next, metrics };
+  }
+
+  private usageMetrics(entries: Row[]) {
+    const metrics: Partial<Entry> = {};
+    const last = [...entries].reverse().find((row) => obj(row.payload).type === 'token_count' && obj(row.payload).info);
+    const info = obj(obj(last?.payload).info);
+    const total = obj(info.total_token_usage);
+    if (num(total.total_tokens)) {
+      metrics.tokens = num(total.total_tokens);
+      metrics.input = num(total.input_tokens);
+      metrics.output = num(total.output_tokens);
+      metrics.cached = num(total.cached_input_tokens);
+      const window = num(info.model_context_window),
+        used = num(obj(info.last_token_usage).total_tokens);
+      if (window && used) metrics.context = Math.min(100, Math.round((100 * used) / window));
+    }
+    return metrics;
   }
 }

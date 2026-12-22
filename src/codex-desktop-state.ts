@@ -442,8 +442,8 @@ export class CodexDesktopRolloutTailer extends EventEmitter {
     }
     this.refreshRelatedState();
   }
-  snapshot(): DesktopRolloutSnapshot {
-    return structuredClone(this.state);
+  snapshot(includeHistory = true): DesktopRolloutSnapshot {
+    return structuredClone(includeHistory ? this.state : { ...this.state, history: [] });
   }
   private publish(type: string, time: string, payload: Row, historical: boolean, turnId?: string): void {
     const event: DesktopRolloutEvent = {

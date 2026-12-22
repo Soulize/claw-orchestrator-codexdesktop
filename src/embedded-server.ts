@@ -405,6 +405,7 @@ export interface HttpTool {
 
 export class EmbeddedServer {
   private monitor?: Monitor;
+  private overview?: { until: number; response: Promise<Buffer> };
   private server: http.Server | null = null;
   private manager: SessionManager;
   private port: number;
@@ -907,6 +908,7 @@ export class EmbeddedServer {
 
     // Read body for POST — require JSON content type (CSRF mitigation)
     if (req.method === 'POST') {
+      this.overview = undefined;
       const contentType = req.headers['content-type'] || '';
       // The media type itself, not a substring: `text/plain;application/json` is a
       // CORS-safelisted type a cross-site page can send without a preflight.
@@ -1010,12 +1012,30 @@ export class EmbeddedServer {
       if (path === '/monitor/overview' || path === '/monitor/detail') {
         res.setHeader('Cache-Control', 'no-store');
         this.monitor ??= new Monitor(this.manager);
-        if (path === '/monitor/overview')
-          json(200, { ok: true, ...(await this.monitor.snapshot(pick('refresh') === '1')) });
-        else {
+        if (path === '/monitor/overview') {
+          // Share projection, encoding and bytes across a burst of tabs. Requests
+          // for live status or a manual refresh must always bypass the prior view.
+          const force = pick('refresh') === '1';
+          const wait = pick('wait') === '1';
+          const now = Date.now();
+          if (force || wait || (this.overview && this.overview.until <= now)) this.overview = undefined;
+          const response =
+            this.overview?.response ??
+            this.monitor.snapshot(force, wait).then((view) => Buffer.from(JSON.stringify({ ok: true, ...view })));
+          if (!force && !wait && !this.overview) this.overview = { until: now + 300, response };
+          const payload = await response.catch((error) => {
+            if (this.overview?.response === response) this.overview = undefined;
+            throw error;
+          });
+          res.setHeader('Content-Type', 'application/json');
+          res.end(payload);
+        } else {
           const detail = await this.monitor.detail(pick('id') ?? '', pick('cursor'));
           if (!detail) json(404, { ok: false, error: '会话不存在或已从监控列表移除' });
-          else json(200, { ok: true, ...detail });
+          else {
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: true, ...detail }));
+          }
         }
         return;
       }

@@ -278,6 +278,8 @@ describe('Desktop rollout tail (fixture files only)', () => {
       lastTurnId: 'turn',
     });
     expect(tail.snapshot().currentTurnId).toBeUndefined();
+    expect(tail.snapshot(false)).toEqual({ ...tail.snapshot(), history: [] });
+    expect(tail.snapshot().history.length).toBeGreaterThan(0);
     tail.stop();
   });
   it('recovers after inode rotation and truncation, retaining byte correctness', () => {

@@ -4,6 +4,7 @@ import { deployment, engineEnabled, featureEnabled } from '../deployment.js';
 import { ENGINE_TYPES } from '../types.js';
 import { getCodexDesktopRelay } from '../codex-desktop-relay.js';
 import { McpReceiptIndex } from './mcp-relations.js';
+import { DetailCache } from './detail-cache.js';
 import {
   HistoryIndex,
   clean,
@@ -50,11 +51,15 @@ export class Monitor {
   private native: LocalItem[] = [];
   private ledger: RunLedgerRow[] = [];
   private readonly mcp = new McpReceiptIndex();
+  private readonly pages = new DetailCache();
+  private entries = new Map<string, Entry>();
   private records = new Map<string, RunLedgerRow[]>();
   private lastLocal = 0;
   private lastDesktop = 0;
   private lastLedger = 0;
   private pending?: Promise<void>;
+  private localReady?: Promise<void>;
+  private opening?: Promise<unknown>;
   private issues = new Set<string>();
   constructor(
     private readonly host: Host,
@@ -74,6 +79,10 @@ export class Monitor {
         if (!engineEnabled(engine)) return [];
         try {
           const results = await this.history[engine === DESKTOP ? 'codex' : engine]();
+          if (engine === DESKTOP) {
+            const visible = results.filter(({ entry }) => entry.nativeId !== relay.executorThreadId);
+            await this.mcp.refresh(new Map(visible.map((item) => [item.entry.key, item])));
+          }
           this.issues.delete(engine);
           return results;
         } catch {
@@ -82,12 +91,15 @@ export class Monitor {
         }
       };
       this.files = (await Promise.all([load(DESKTOP), load('claude'), load('agy')])).flat();
-      this.lastLocal = now;
+      this.lastLocal = Date.now();
     };
     const live = async () => {
       if (!desktop || !relay.configured || (!force && now - this.lastDesktop < 5000)) return;
       try {
-        const data = await this.host.codexDesktopThreads({ mode: 'recent', limit: 50 });
+        // The mixed recent feed queries other hosts and providers before filtering.
+        const data = await this.host
+          .codexDesktopThreads({ mode: 'history', source: 'codex', hostId: 'local', limit: 50 })
+          .catch(() => this.host.codexDesktopThreads({ mode: 'recent', limit: 50 }));
         const pinned = rows(data.pinnedThreads);
         this.native = [...rows(data.threads), ...pinned]
           .filter((d) => d.kind === 'codex' && d.id && (!d.hostId || d.hostId === 'local'))
@@ -115,9 +127,14 @@ export class Monitor {
         this.issues.add('relay');
         this.native = [];
       }
-      this.lastDesktop = now;
+      this.lastDesktop = Date.now();
     };
-    await Promise.all([local(), live()]);
+    this.localReady = local();
+    await Promise.all([this.localReady, live()]);
+  }
+
+  private indexSources(force: boolean) {
+    const now = Date.now();
     if (force || now - this.lastLedger > 15000) {
       this.ledger = this.host
         .getRunLedger({ since: cutoff(), limit: 1500 })
@@ -125,7 +142,7 @@ export class Monitor {
       this.lastLedger = now;
     }
     const index = new Map<string, LocalItem>();
-    const excluded = relay.executorThreadId;
+    const excluded = featureEnabled('core') && engineEnabled(DESKTOP) ? this.relay().executorThreadId : undefined;
     const known = new Set(this.files.map((f) => f.entry.key));
     for (const item of this.files) {
       const { entry } = item;
@@ -146,21 +163,35 @@ export class Monitor {
         },
       });
     }
-    if (desktop && refreshLocal) await this.mcp.refresh(index);
     this.sources = index;
   }
 
-  async snapshot(force = false) {
-    if (!this.pending)
-      this.pending = this.discover(force && Date.now() - Math.max(this.lastLocal, this.lastDesktop) > 1500).finally(
-        () => {
-          this.pending = undefined;
-        },
-      );
-    await this.pending;
+  async snapshot(force = false, wait = true) {
+    const now = Date.now();
+    const core = featureEnabled('core');
+    const desktop = core && engineEnabled(DESKTOP);
+    const refresh = force && now - Math.max(this.lastLocal, this.lastDesktop) > 1500;
+    if (force) this.pages.clear();
+    if (
+      !this.pending &&
+      core &&
+      (refresh ||
+        now - this.lastLocal >= 12000 ||
+        (desktop && this.relay().configured && now - this.lastDesktop >= 5000))
+    ) {
+      this.pending = this.discover(refresh).finally(() => {
+        this.pending = undefined;
+      });
+    }
+    // Publish the local index first. The UI joins this same refresh for live status.
+    if (wait || force) await this.pending;
+    else if (!this.entries.size) {
+      await this.localReady;
+      if (!this.files.some((f) => f.entry.engine === DESKTOP)) await this.pending;
+    }
+    this.indexSources(refresh);
     const all = new Map<string, Entry>();
     for (const [k, item] of this.sources) all.set(k, { ...item.entry });
-    const core = featureEnabled('core');
     const live = core ? this.host.monitorSessions() : [];
     const byName = new Map<string, string>();
     const parents = new Map<string, string>();
@@ -352,8 +383,10 @@ export class Monitor {
       if (!at || at.parent) delete e.parent;
     }
     const relay = core && engineEnabled(DESKTOP) ? this.relay() : undefined;
+    this.entries = all;
     return {
       entries: readOnlyView([...all.values()]),
+      refreshing: !!this.pending,
       engines: deployment()?.engines ?? ENGINE_TYPES.filter((e) => e !== 'gemini'),
       features: deployment()?.features ?? { core: true, modes: true, messaging: true, autoloop: true, ultraapp: true },
       relay: relay ? { connected: !!relay.connected, configured: !!relay.configured } : undefined,
@@ -364,22 +397,39 @@ export class Monitor {
 
   async detail(key: string, cursor?: string): Promise<Detail | undefined> {
     if (!key || key.length > 600 || (cursor && cursor.length > 4096)) return;
-    const { entries, relay } = await this.snapshot();
-    const entry = entries.find((x) => x.key === key);
+    if (!this.entries.has(key) || Date.now() - this.lastLocal > 30000) {
+      this.opening ??= this.snapshot(false, false).finally(() => {
+        this.opening = undefined;
+      });
+      await this.opening;
+      if (!this.entries.has(key) && this.pending) await this.snapshot();
+    }
+    const entry = this.entries.get(key);
     if (!entry) return;
+    const relay = entry.engine === DESKTOP ? this.relay() : undefined;
+    if (relay?.executorThreadId && relay.executorThreadId === entry.nativeId) return;
     const source = this.sources.get(key);
+    const useNative =
+      entry.engine === DESKTOP &&
+      !!relay?.configured &&
+      entry.relation !== '子智能体' &&
+      (!cursor || cursor.startsWith('native:') || cursor.startsWith('items:'));
+    return this.pages.read(entry, source, cursor, useNative, () => this.readDetail(entry, source, cursor, useNative));
+  }
+
+  private async readDetail(
+    entry: Entry,
+    source: LocalItem | undefined,
+    cursor: string | undefined,
+    useNative: boolean,
+  ): Promise<Detail> {
     let detail: Detail = { items: [] };
     if (source) {
-      const useNative =
-        entry.engine === DESKTOP &&
-        relay?.configured &&
-        entry.relation !== '子智能体' &&
-        (!cursor || cursor.startsWith('native:') || cursor.startsWith('items:'));
       try {
         if (useNative) {
           try {
-            detail = desktopDetail(
-              await this.host.codexDesktopRead({
+            const [response, metrics] = await Promise.all([
+              this.host.codexDesktopRead({
                 target: entry.nativeId!,
                 itemLimit: 100,
                 includeOutputs: true,
@@ -387,9 +437,10 @@ export class Monitor {
                   ? { itemCursor: cursor.slice(6) }
                   : { turnLimit: 6, ...(cursor ? { cursor: cursor.slice(7) } : {}) }),
               }),
-            );
-            if (!cursor && source.path)
-              detail.metrics = (await this.history.detail(source).catch(() => undefined))?.metrics;
+              !cursor && source.path ? this.history.codexMetrics(source).catch(() => undefined) : undefined,
+            ]);
+            detail = desktopDetail(response);
+            if (metrics) detail.metrics = metrics;
           } catch {
             if (cursor || !source.path) throw new Error('会话暂时不可用');
             detail = await this.history.detail(source);
@@ -422,7 +473,7 @@ export class Monitor {
     const records =
       entry.source === 'workflow'
         ? this.ledger.filter((r) => r.parent === entry.nativeId)
-        : (this.records.get(key) ?? []);
+        : (this.records.get(entry.key) ?? []);
     if (!cursor && !detail.items.length)
       detail.items = records
         .map(

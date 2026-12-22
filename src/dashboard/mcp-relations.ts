@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises';
 import type { RunLedgerRow } from '../run-ledger.js';
-import { json, obj, openHistoryFile, rows, str, when, type Entry, type LocalItem } from './history.js';
+import { json, obj, openHistoryFile, parallelMap, rows, str, when, type Entry, type LocalItem } from './history.js';
 
 interface Receipt {
   tool: 'session_start' | 'session_send' | 'session_stop';
@@ -103,34 +103,41 @@ export class McpReceiptIndex {
   async refresh(sources: Map<string, LocalItem>) {
     for (const key of this.cache.keys()) if (!sources.get(key)?.path) this.cache.delete(key);
     let budget = 8 * PAGE;
-    for (const [key, { entry, path, root }] of sources) {
-      if (entry.engine !== 'codex-desktop' || !path || !root || !entry.nativeId) continue;
-      try {
-        const info = await stat(path);
-        if (!info.isFile()) continue;
-        let index = this.cache.get(key);
-        if (
-          !index ||
-          index.file !== path ||
-          index.ino !== info.ino ||
-          info.size < index.size ||
-          (info.size === index.size && info.mtimeMs !== index.modified)
-        ) {
-          index = { file: path, ino: info.ino, size: 0, modified: 0, pending: [], tail: 0, calls: [] };
-          this.cache.set(key, index);
+    await parallelMap(
+      [...sources],
+      async ([key, { entry, path, root }]) => {
+        if (budget <= 0 || entry.engine !== 'codex-desktop' || !path || !root || !entry.nativeId) return;
+        try {
+          const info = await stat(path);
+          if (!info.isFile() || budget <= 0) return;
+          let index = this.cache.get(key);
+          if (
+            !index ||
+            index.file !== path ||
+            index.ino !== info.ino ||
+            info.size < index.size ||
+            (info.size === index.size && info.mtimeMs !== index.modified)
+          ) {
+            index = { file: path, ino: info.ino, size: 0, modified: 0, pending: [], tail: 0, calls: [] };
+            this.cache.set(key, index);
+          }
+          if (info.size > index.size) {
+            index.pending.push([index.tail, info.size]);
+            index.size = info.size;
+            index.modified = info.mtimeMs;
+          }
+          const range = index.pending.at(-1);
+          if (range) {
+            budget -= Math.min(PAGE, range[1] - range[0]);
+            await readPage(index, root, entry.nativeId);
+          }
+        } catch {
+          // A missing, rotated or out-of-root rollout must not hide the conversation.
+          this.cache.delete(key);
         }
-        if (info.size > index.size) {
-          index.pending.push([index.tail, info.size]);
-          index.size = info.size;
-          index.modified = info.mtimeMs;
-        }
-        if (index.pending.length) budget -= await readPage(index, root, entry.nativeId);
-      } catch {
-        // A missing, rotated or out-of-root rollout must not hide the conversation.
-        this.cache.delete(key);
-      }
-      if (budget <= 0) break;
-    }
+      },
+      6,
+    );
   }
 
   resolve(entries: Map<string, Entry>, byName: Map<string, string>, ledger: RunLedgerRow[]) {

@@ -100,6 +100,81 @@ function mcpLog() {
   return { file, index, child, event, turn, time };
 }
 describe('monitor projections', () => {
+  it('serves the local index and a native detail while the live thread list is still running', async () => {
+    const { file, index } = mcpLog();
+    put(file, [
+      { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 17 } } } },
+    ]);
+    const service = host();
+    const threads = await service.codexDesktopThreads();
+    let finish!: (value: typeof threads) => void;
+    const live = new Promise<typeof threads>((resolve) => {
+      finish = resolve;
+    });
+    service.codexDesktopThreads.mockClear().mockReturnValueOnce(live);
+    const m = new Monitor(service as unknown as SessionManager, index, relay);
+    const first = await m.snapshot(false, false);
+    expect(first.refreshing).toBe(true);
+    expect(first.entries[0].source).toBe('local');
+    const joined = m.snapshot();
+    const page = await m.detail('codex-desktop:thread');
+    expect(page?.items[0].text).toBe('answer');
+    expect(page?.metrics?.tokens).toBe(17);
+    finish(threads);
+    const refreshed = await joined;
+    expect(refreshed.refreshing).toBe(false);
+    expect(refreshed.entries[0]).toMatchObject({ source: 'desktop', state: 'active' });
+    expect(service.codexDesktopThreads).toHaveBeenCalledTimes(1);
+    expect(service.codexDesktopThreads).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: 'history', source: 'codex', hostId: 'local' }),
+    );
+    await m.detail('codex-desktop:thread');
+    await m.detail('codex-desktop:thread');
+    expect(service.codexDesktopRead).toHaveBeenCalledTimes(3);
+  });
+  it('shares identical in-flight reads and starts distinct cursors in parallel without blocking on a new index', async () => {
+    const { index } = setup();
+    const service = host();
+    const answer = await service.codexDesktopRead();
+    let release!: (value: typeof answer) => void;
+    const gate = new Promise<typeof answer>((resolve) => {
+      release = resolve;
+    });
+    service.codexDesktopRead.mockClear().mockReturnValue(gate);
+    const m = new Monitor(service as unknown as SessionManager, index, relay);
+    await m.snapshot();
+    const key = 'codex-desktop:thread';
+    const result = Promise.all([
+      m.detail(key),
+      m.detail(key),
+      m.detail(key, 'items:more'),
+      m.detail(key, 'native:more'),
+    ]);
+    expect(service.codexDesktopRead).toHaveBeenCalledTimes(3);
+    release(answer);
+    expect((await result).every((d) => d?.items[0].text === 'answer')).toBe(true);
+    expect(service.codexDesktopThreads).toHaveBeenCalledTimes(1);
+  });
+  it('invalidates a stable page on append or explicit refresh and retries a failed live read', async () => {
+    const { file, index } = mcpLog();
+    put(file, [{ type: 'event_msg', payload: { type: 'agent_message', message: 'old' } }]);
+    const service = host();
+    service.codexDesktopThreads.mockResolvedValue({ threads: [] });
+    service.codexDesktopRead.mockRejectedValueOnce(new Error('offline'));
+    const m = new Monitor(service as unknown as SessionManager, index, relay);
+    const key = 'codex-desktop:thread';
+    await m.snapshot();
+    expect((await m.detail(key))?.warning).toBeTruthy();
+    expect((await m.detail(key))?.items[0].text).toBe('answer');
+    await m.detail(key);
+    expect(service.codexDesktopRead).toHaveBeenCalledTimes(2);
+    appendFileSync(file, '{}\n');
+    await m.detail(key);
+    expect(service.codexDesktopRead).toHaveBeenCalledTimes(3);
+    await m.snapshot(true);
+    await m.detail(key);
+    expect(service.codexDesktopRead).toHaveBeenCalledTimes(4);
+  });
   it('joins a stopped MCP child to its Desktop caller and native transcript, keeping a reused name separate', async () => {
     const { file, index, child, event, turn, time } = mcpLog();
     child('first');
@@ -389,7 +464,9 @@ it('authenticates the Chinese monitor, rejects invalid credentials, and preserve
       server.close(() => resolve(p));
     });
   });
-  const server = new EmbeddedServer(host() as unknown as SessionManager, port);
+  const service = host();
+  const reads = vi.spyOn(service, 'monitorSessions');
+  const server = new EmbeddedServer(service as unknown as SessionManager, port);
   await server.start();
   const url = 'http://127.0.0.1:' + port;
   try {
@@ -410,6 +487,12 @@ it('authenticates the Chinese monitor, rejects invalid credentials, and preserve
     expect(await (await request('/dashboard')).text()).toContain('多智能体监控中心');
     expect(await (await request('/dashboard?view=classic')).text()).toContain('Autoloop');
     expect((await request('/dashboard/monitor.js')).headers.get('content-type')).toContain('javascript');
+    const views = await Promise.all([request('/monitor/overview'), request('/monitor/overview')]);
+    expect(views.every((r) => r.ok && r.headers.get('cache-control') === 'no-store')).toBe(true);
+    expect(reads).toHaveBeenCalledTimes(1);
+    await request('/monitor/overview?wait=1');
+    await request('/monitor/overview?refresh=1');
+    expect(reads).toHaveBeenCalledTimes(3);
     expect((await request('/monitor/detail?id=unknown')).status).toBe(404);
   } finally {
     await server.stop();

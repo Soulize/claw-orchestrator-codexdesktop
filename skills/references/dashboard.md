@@ -29,7 +29,10 @@
 `deployment.json` 的引擎名单读取原生会话索引。Desktop 使用本机线程库和最近会话接口，
 Claude Code 使用项目 JSONL 与活动进程标记，Antigravity CLI 使用会话摘要和可用的轨迹文件。
 仅有历史记录时显示“历史”，无可确认的父子记录时独立列出。Claw 事件会触发刷新，
-可见页面也会定期更新本机索引。面板不向外部服务上传会话数据。
+可见页面也会定期更新本机索引。监控中心先显示本机索引，后台并行更新 Desktop 状态和会话记录。
+鼠标停在会话行上会预读首屏。预览和打开同一会话可复用正在进行的读取。
+运行中或等待输入的会话每次重新取数。手动刷新会清空已缓存的详情页。
+面板不向外部服务上传会话数据。
 
 The sidebar width controls, grouped activity rows, subagent panel and provider glyphs adapt
 [T3 Code](https://github.com/pingdotgg/t3code/tree/f0836ddf12e88d97c55392723bbf6c2bbee4fa25/apps/web/src).

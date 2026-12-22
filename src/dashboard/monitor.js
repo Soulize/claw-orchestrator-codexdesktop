@@ -1,5 +1,7 @@
 /* Claw monitor. Sidebar sizing, activity rows, provider glyphs and child-thread
  * grouping adapted from pingdotgg/t3code f0836dd. See T3-LICENSE.txt. */
+/* global AbortSignal, clearTimeout, crypto, document, EventSource, fetch, FormData, getComputedStyle,
+   history, innerWidth, localStorage, location, navigator, setTimeout, URLSearchParams, window */
 'use strict';
 const $ = (s) => document.querySelector(s),
   $$ = (s) => [...document.querySelectorAll(s)];
@@ -100,7 +102,9 @@ const get = (k, d = '') => {
 function save(k, v) {
   try {
     localStorage.setItem('claw.monitor.' + k, JSON.stringify(v));
-  } catch {}
+  } catch {
+    // Session navigation also works when browser storage is disabled.
+  }
 }
 const st = {
   data: { engines: [], entries: [], features: {}, issues: [] },
@@ -214,8 +218,11 @@ async function refreshProjectRoots(data, force) {
     const paths = (projects || [])
       .filter((p) => !p.hostId || p.hostId === 'local')
       .flatMap((p) => [p.path, p.cwd, p.rootPath, ...(Array.isArray(p.rootPaths) ? p.rootPaths : [])]);
-    savedRoots = new Set(paths.filter((p) => typeof p === 'string' && p).map(projectPath));
+    const next = new Set(paths.filter((p) => typeof p === 'string' && p).map(projectPath));
+    const changed = savedRoots.size !== next.size || [...next].some((p) => !savedRoots.has(p));
+    savedRoots = next;
     rootsChecked = true;
+    return changed;
   } catch {
     // The local path filter continues to work while Desktop reconnects.
   }
@@ -562,6 +569,47 @@ function kv(key, value, title) {
 }
 // Selecting a child keeps its parent in the main conversation, as in T3 Code.
 // The preview never changes the target of the parent composer.
+const firstPages = new Map();
+function firstPage(entry) {
+  const { key, updated, state } = entry;
+  const previous = firstPages.get(key);
+  if (previous && previous.updated === updated && previous.state === state && previous.until > Date.now())
+    return previous.request;
+  const page = { updated, state, until: Infinity };
+  page.request = api('/monitor/detail?' + new URLSearchParams({ id: key }))
+    .then((data) => {
+      // Only reuse short, unchanged history pages for rapid navigation.
+      const reuse =
+        !entry.managed &&
+        !visibleStatus(entry) &&
+        !data.warning &&
+        data.items.reduce((n, item) => n + item.text.length, 0) < 256 * 1024;
+      if (reuse) page.until = Date.now() + 5000;
+      else if (firstPages.get(key) === page) firstPages.delete(key);
+      return data;
+    })
+    .catch((error) => {
+      if (firstPages.get(key) === page) firstPages.delete(key);
+      throw error;
+    });
+  firstPages.delete(key);
+  firstPages.set(key, page);
+  if (firstPages.size > 12) firstPages.delete(firstPages.keys().next().value);
+  return page.request;
+}
+
+// Preload only the row the user pauses on. A click joins the same request.
+let hoverTimer;
+document.addEventListener('pointerover', (event) => {
+  const row = event.target.closest('[data-act="open"]');
+  if (!row || row.contains(event.relatedTarget) || event.pointerType !== 'mouse') return;
+  clearTimeout(hoverTimer);
+  hoverTimer = setTimeout(() => {
+    const entry = st.index.get(row.dataset.key);
+    if (entry && row.matches(':hover') && !document.hidden && !entry.managed && !visibleStatus(entry))
+      firstPage(entry).catch(() => {});
+  }, 120);
+});
 let preview;
 async function peek(key) {
   const e = st.index.get(key);
@@ -581,7 +629,7 @@ async function peek(key) {
   if (target.pending) return;
   target.pending = true;
   try {
-    const d = await api('/monitor/detail?' + new URLSearchParams({ id: key }));
+    const d = await firstPage(e);
     if (target !== preview) return;
     target.items = d.items.slice(-60);
     target.note = d.warning;
@@ -862,40 +910,21 @@ async function refresh(force = false) {
   if (st.loadingIndex && !force) return;
   const seq = ++snapshotSeq;
   st.loadingIndex = true;
-  if (force) $('#app').classList.add('refreshing');
+  if (force) {
+    firstPages.clear();
+    $('#app').classList.add('refreshing');
+  }
   try {
-    const data = await api('/monitor/overview' + (force ? '?refresh=1' : ''));
-    await refreshProjectRoots(data, force);
+    let data = await api('/monitor/overview' + (force ? '?refresh=1' : ''));
     if (seq !== snapshotSeq) return;
-    st.online = true;
-    st.data = data;
-    st.index = new Map(data.entries.map((e) => [e.key, e]));
-    st.children = new Map();
-    for (const e of data.entries) {
-      if (!e.parent) continue;
-      if (!st.children.has(e.parent)) st.children.set(e.parent, []);
-      st.children.get(e.parent).push(e);
+    if (data.refreshing) {
+      const live = api('/monitor/overview?wait=1');
+      if (!st.hydrated) applyOverview(data);
+      data = await live;
     }
-    st.list = data.entries.filter((e) => !e.parent && e.engine !== 'run');
-    if (st.project)
-      st.project = sidebarProjects(st.list).find((p) => projectPath(p.cwd) === projectPath(st.project))?.cwd || '';
-    if (st.selected && !current() && st.carryName)
-      st.selected = data.entries.find((e) => e.managed === st.carryName)?.key || st.selected;
-    if (current()) st.carryName = current().managed;
-    $('#banner').hidden = !data.issues.length;
-    if (data.issues.length)
-      txt(
-        '#banner',
-        data.issues
-          .map((x) => (x === 'relay' ? '桌面连接暂不可用，正在显示本地记录' : engineName(x) + ' 数据暂不可用'))
-          .join(' · '),
-      );
-    if (!st.hydrated) {
-      st.hydrated = true;
-      const key = location.hash.slice(1);
-      if (key && st.index.has(decodeURIComponent(key))) openEntry(decodeURIComponent(key), false);
-    }
-    render();
+    if (seq !== snapshotSeq) return;
+    const roots = refreshProjectRoots(data, force);
+    applyOverview(data);
     const child = preview && st.index.get(preview.key);
     if (child && (force || visibleStatus(child) || child.updated !== preview.updated)) peek(child.key);
     if (
@@ -905,7 +934,8 @@ async function refresh(force = false) {
       st.tab !== 'family' &&
       (force || visibleStatus(current()) || st.detailStamp !== current().updated)
     )
-      await readEntry();
+      void readEntry();
+    if ((await roots) && seq === snapshotSeq) renderSide();
   } catch (err) {
     if (seq === snapshotSeq) setOffline(err);
   } finally {
@@ -914,6 +944,38 @@ async function refresh(force = false) {
       $('#app').classList.remove('refreshing');
     }
   }
+}
+function applyOverview(data) {
+  st.online = true;
+  st.data = data;
+  st.index = new Map(data.entries.map((e) => [e.key, e]));
+  st.children = new Map();
+  for (const e of data.entries) {
+    if (!e.parent) continue;
+    if (!st.children.has(e.parent)) st.children.set(e.parent, []);
+    st.children.get(e.parent).push(e);
+  }
+  st.list = data.entries.filter((e) => !e.parent && e.engine !== 'run');
+  if (st.project)
+    st.project = sidebarProjects(st.list).find((p) => projectPath(p.cwd) === projectPath(st.project))?.cwd || '';
+  if (st.selected && !current() && st.carryName)
+    st.selected = data.entries.find((e) => e.managed === st.carryName)?.key || st.selected;
+  if (current()) st.carryName = current().managed;
+  $('#banner').hidden = !data.issues.length;
+  if (data.issues.length)
+    txt(
+      '#banner',
+      data.issues
+        .map((x) => (x === 'relay' ? '桌面连接暂不可用，正在显示本地记录' : engineName(x) + ' 数据暂不可用'))
+        .join(' · '),
+    );
+  if (!st.hydrated) {
+    const key = location.hash.slice(1);
+    const found = key && st.index.has(decodeURIComponent(key));
+    st.hydrated = !key || !!found || !data.refreshing;
+    if (found) openEntry(decodeURIComponent(key), false);
+  }
+  render();
 }
 async function readEntry(older = false) {
   const e = current();
@@ -926,7 +988,9 @@ async function readEntry(older = false) {
   }
   const feed = $('#feed');
   try {
-    const d = await api('/monitor/detail?' + new URLSearchParams({ id: e.key, ...(older ? { cursor: st.next } : {}) }));
+    const d = await (older
+      ? api('/monitor/detail?' + new URLSearchParams({ id: e.key, cursor: st.next }))
+      : firstPage(e));
     if (seq !== st.detailsSeq || e.key !== st.selected) return;
     const top = feed.scrollTop,
       height = feed.scrollHeight;

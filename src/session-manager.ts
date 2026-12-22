@@ -8577,7 +8577,7 @@ export class SessionManager {
 
   monitorSessions() {
     return [...this.sessions].map(([name, m]) => ({
-      info: this._toSessionInfo(name, m),
+      info: this._toSessionInfo(name, m, 'monitor'),
       busy: m.session.isBusy || !!m.sendChain || !!m.orchestration,
       run: m.config.ownerRunId,
       updated: m.lastActivity,
@@ -8691,6 +8691,16 @@ export class SessionManager {
   async codexDesktopThreads(opts: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     const { cwd, searchTerm, ...native } = opts;
     const response = await getCodexDesktopRelay().listThreads(native);
+    // Thread annotations only need names and native IDs. Building a SessionInfo
+    // per row would also copy every observer's rollout and query its goal.
+    const names = new Map<string, string[]>();
+    for (const [name, managed] of this.sessions) {
+      if (managed.config.engine !== 'codex-desktop') continue;
+      const id = this._managedResumeId(managed);
+      if (!id) continue;
+      if (!names.has(id)) names.set(id, []);
+      names.get(id)!.push(name);
+    }
     const annotate = (rows: unknown) =>
       Array.isArray(rows)
         ? rows
@@ -8704,9 +8714,7 @@ export class SessionManager {
             )
             .map((row: Record<string, unknown>) => ({
               ...row,
-              managedAs: this.listSessions()
-                .filter((s) => s.engine === 'codex-desktop' && s.claudeSessionId === row.id)
-                .map((s) => s.name),
+              managedAs: typeof row.id === 'string' ? names.get(row.id) ?? [] : [],
             }))
         : [];
     return { ...response, threads: annotate(response.threads), pinnedThreads: annotate(response.pinnedThreads) };
@@ -10036,7 +10044,7 @@ export class SessionManager {
     return managed;
   }
 
-  private _toSessionInfo(name: string, managed: ManagedSession): SessionInfo {
+  private _toSessionInfo(name: string, managed: ManagedSession, view: 'full' | 'monitor' = 'full'): SessionInfo {
     const stats = withRetired(managed.session.getStats(), this._retiredOf(managed));
     const resumeSessionId = this._managedResumeId(managed);
     if (resumeSessionId) managed.claudeSessionId = resumeSessionId;
@@ -10057,7 +10065,7 @@ export class SessionManager {
       stats,
       costUsd: Math.round(costUsd * 10000) / 10000,
       ...(managed.account ? { claudeAccount: managed.account } : {}),
-      ...(managed.session instanceof PersistentCodexDesktopSession
+      ...(view === 'full' && managed.session instanceof PersistentCodexDesktopSession
         ? {
             desktopState: managed.session.desktopState,
             engineVersion: String(getCodexDesktopRelay().status().desktopVersion ?? '') || undefined,

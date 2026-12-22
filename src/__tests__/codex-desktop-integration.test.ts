@@ -565,6 +565,17 @@ describe('Codex Desktop manager and shared MCP integration', () => {
     });
     expect(imported.cwd).toBe(cwd);
     expect(imported.claudeSessionId).toBe('existing-desktop-thread');
+    const listing = await manager.codexDesktopThreads();
+    expect(listing.threads).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: threadId, managedAs: ['managed-desktop'] }),
+        expect.objectContaining({ id: imported.claudeSessionId, managedAs: ['imported-desktop'] }),
+      ]),
+    );
+    const observed = manager.monitorSessions().find((row) => row.info.name === 'managed-desktop')!.info;
+    expect(observed.claudeSessionId).toBe(threadId);
+    expect(observed.desktopState).toBeUndefined();
+    expect(manager.listSessions().find((s) => s.name === observed.name)?.desktopState?.threadId).toBe(threadId);
     expect(native.mutationCount()).toBe(1);
 
     const receipt = await manager.codexDesktopSubmit('imported-desktop', 'async durable task', {
