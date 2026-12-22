@@ -187,6 +187,50 @@ const project = (e) =>
         .split(/[\\/]/)
         .pop() || e.cwd
     : '无项目';
+
+// A generated working directory is still useful for search and resuming the
+// conversation. Only the sidebar groups depend on whether it is a project.
+function projectPath(cwd) {
+  const path = (cwd || '')
+    .replaceAll('\\', '/')
+    .replace(/^\/\/\?\//, '')
+    .replace(/\/+$/, '');
+  return /^[a-z]:\//i.test(path) || path.startsWith('//') ? path.toLowerCase() : path;
+}
+function scratchPath(path) {
+  return (
+    /(?:^|\/)documents\/codex\/\d{4}-\d{2}-\d{2}(?:\/|$)/i.test(path) ||
+    /(?:^|\/)appdata\/local\/temp(?:\/|$)/i.test(path) ||
+    /(?:^|\/)\.local\/bin$/i.test(path)
+  );
+}
+let savedRoots = new Set();
+let rootsChecked = false;
+async function refreshProjectRoots(data, force) {
+  if (!data.relay?.configured || !data.relay.connected || (rootsChecked && !force)) return;
+  if (!data.entries.some((e) => !e.parent && scratchPath(projectPath(e.cwd)))) return;
+  try {
+    const { projects } = await api('/codex-desktop/projects');
+    const paths = (projects || [])
+      .filter((p) => !p.hostId || p.hostId === 'local')
+      .flatMap((p) => [p.path, p.cwd, p.rootPath, ...(Array.isArray(p.rootPaths) ? p.rootPaths : [])]);
+    savedRoots = new Set(paths.filter((p) => typeof p === 'string' && p).map(projectPath));
+    rootsChecked = true;
+  } catch {
+    // The local path filter continues to work while Desktop reconnects.
+  }
+}
+function sidebarProjects(entries) {
+  const map = new Map();
+  for (const e of entries) {
+    const path = projectPath(e.cwd);
+    if (!path || (scratchPath(path) && !savedRoots.has(path))) continue;
+    const group = map.get(path) ?? { cwd: e.cwd, title: project(e), count: 0 };
+    group.count++;
+    map.set(path, group);
+  }
+  return [...map.values()];
+}
 const current = () => st.index.get(st.selected);
 const children = (k) => st.children.get(k) || [];
 const pinned = (e) => st.pins.has(e.key);
@@ -294,23 +338,26 @@ function renderSide() {
     )
     .join('');
   html('#engines', group('智能体', eng));
-  const map = new Map();
-  for (const e of st.list) {
-    const k = e.cwd || '-';
-    const p = map.get(k) ?? { title: project(e), count: 0 };
-    p.count++;
-    map.set(k, p);
-  }
+  const projects = sidebarProjects(st.list);
   html(
     '#projects',
-    group(
-      '项目',
-      [...map]
-        .map(([k, p]) =>
-          nav('project', ico('folder', 16), p.title, p.count, st.project === k, `title="${h(k)}" data-value="${h(k)}"`),
+    projects.length
+      ? group(
+          '项目',
+          projects
+            .map(({ cwd, title, count }) =>
+              nav(
+                'project',
+                ico('folder', 16),
+                title,
+                count,
+                st.project === cwd,
+                `title="${h(cwd)}" data-value="${h(cwd)}"`,
+              ),
+            )
+            .join(''),
         )
-        .join(''),
-    ),
+      : '',
   );
   health();
 }
@@ -321,7 +368,7 @@ function toolbar() {
     : st.engine
       ? engineName(st.engine)
       : st.project
-        ? project({ cwd: st.project === '-' ? '' : st.project })
+        ? project({ cwd: st.project })
         : { all: '全部会话', pinned: '已置顶', runs: '编排任务', graph: '调用关系' }[st.view];
   html(
     '#bar',
@@ -352,7 +399,7 @@ function baseList() {
   return data.filter(
     (e) =>
       (!st.engine || e.engine === st.engine) &&
-      (!st.project || (e.cwd || '-') === st.project) &&
+      (!st.project || projectPath(e.cwd) === projectPath(st.project)) &&
       (!q || [e.name, e.model, e.cwd, e.managed, e.nativeId, engineName(e.engine)].join(' ').toLowerCase().includes(q)),
   );
 }
@@ -818,6 +865,7 @@ async function refresh(force = false) {
   if (force) $('#app').classList.add('refreshing');
   try {
     const data = await api('/monitor/overview' + (force ? '?refresh=1' : ''));
+    await refreshProjectRoots(data, force);
     if (seq !== snapshotSeq) return;
     st.online = true;
     st.data = data;
@@ -829,6 +877,8 @@ async function refresh(force = false) {
       st.children.get(e.parent).push(e);
     }
     st.list = data.entries.filter((e) => !e.parent && e.engine !== 'run');
+    if (st.project)
+      st.project = sidebarProjects(st.list).find((p) => projectPath(p.cwd) === projectPath(st.project))?.cwd || '';
     if (st.selected && !current() && st.carryName)
       st.selected = data.entries.find((e) => e.managed === st.carryName)?.key || st.selected;
     if (current()) st.carryName = current().managed;
